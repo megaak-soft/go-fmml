@@ -23,10 +23,44 @@ type envelope struct {
 	params EnvelopeParams
 	stage  envStage
 	level  float64
+
+	// coefStage/coefValid/coef cache rateCoefficient's result for the
+	// current stage: that coefficient only depends on this stage's own
+	// rate and the (engine-lifetime-constant) sample rate, so recomputing
+	// it via rateCoefficient's math.Pow/math.Exp on every single sample -
+	// rather than once per stage transition (at most 4 times per note) -
+	// is pure waste that scales with polyphony. See currentCoef.
+	coefStage envStage
+	coefValid bool
+	coef      float64
 }
 
 func newEnvelope(params EnvelopeParams) envelope {
 	return envelope{params: params, stage: stageAttack, level: 0}
+}
+
+// currentCoef returns rateCoefficient for the envelope's current stage,
+// computing it once per stage and caching the result - see the envelope
+// struct's doc comment on coefStage/coefValid/coef.
+func (e *envelope) currentCoef(sampleRate int) float64 {
+	if e.coefValid && e.coefStage == e.stage {
+		return e.coef
+	}
+	var rate uint8
+	switch e.stage {
+	case stageAttack:
+		rate = e.params.AttackRate
+	case stageDecay1:
+		rate = e.params.Decay1Rate
+	case stageDecay2:
+		rate = e.params.Decay2Rate
+	case stageRelease:
+		rate = e.params.ReleaseRate
+	}
+	e.coef = rateCoefficient(rate, sampleRate)
+	e.coefStage = e.stage
+	e.coefValid = true
+	return e.coef
 }
 
 func (e *envelope) noteOff() {
@@ -46,7 +80,7 @@ const silenceThreshold = 0.0005
 func (e *envelope) advance(sampleRate int) float64 {
 	switch e.stage {
 	case stageAttack:
-		coef := rateCoefficient(e.params.AttackRate, sampleRate)
+		coef := e.currentCoef(sampleRate)
 		e.level += (1 - e.level) * coef
 		if e.params.AttackRate == 0 || e.level >= 1-silenceThreshold {
 			e.level = 1
@@ -54,17 +88,17 @@ func (e *envelope) advance(sampleRate int) float64 {
 		}
 	case stageDecay1:
 		target := clamp01(e.params.SustainLevel)
-		coef := rateCoefficient(e.params.Decay1Rate, sampleRate)
+		coef := e.currentCoef(sampleRate)
 		e.level -= (e.level - target) * coef
 		if e.params.Decay1Rate == 0 || math.Abs(e.level-target) <= silenceThreshold {
 			e.level = target
 			e.stage = stageDecay2
 		}
 	case stageDecay2:
-		coef := rateCoefficient(e.params.Decay2Rate, sampleRate)
+		coef := e.currentCoef(sampleRate)
 		e.level -= e.level * coef
 	case stageRelease:
-		coef := rateCoefficient(e.params.ReleaseRate, sampleRate)
+		coef := e.currentCoef(sampleRate)
 		e.level -= e.level * coef
 		if e.level <= silenceThreshold {
 			e.level = 0

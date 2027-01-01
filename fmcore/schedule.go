@@ -82,11 +82,10 @@ func (e *Engine) ScheduleNoteOnWithBend(atSample int64, partID PartID, noteName 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.nextSchedSeq++
-	e.scheduled = append(e.scheduled, scheduledAction{
+	e.insertScheduled(scheduledAction{
 		atSample: atSample, seq: e.nextSchedSeq, kind: schedNoteOn,
 		partID: partID, noteNumber: noteNumber, noteType: noteType, sustain: sustain, velocity: velocity, bend: bend,
 	})
-	e.sortScheduled()
 	return nil
 }
 
@@ -101,8 +100,7 @@ func (e *Engine) ScheduleForceStopPart(atSample int64, partID PartID) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.nextSchedSeq++
-	e.scheduled = append(e.scheduled, scheduledAction{atSample: atSample, seq: e.nextSchedSeq, kind: schedForceStopPart, partID: partID})
-	e.sortScheduled()
+	e.insertScheduled(scheduledAction{atSample: atSample, seq: e.nextSchedSeq, kind: schedForceStopPart, partID: partID})
 }
 
 // ScheduleSetPart arranges for partID's voice/volume/pan assignment to
@@ -112,8 +110,7 @@ func (e *Engine) ScheduleSetPart(atSample int64, partID PartID, voiceID VoiceID,
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.nextSchedSeq++
-	e.scheduled = append(e.scheduled, scheduledAction{atSample: atSample, seq: e.nextSchedSeq, kind: schedSetPart, partID: partID, voiceID: voiceID, volume: volume, pan: pan})
-	e.sortScheduled()
+	e.insertScheduled(scheduledAction{atSample: atSample, seq: e.nextSchedSeq, kind: schedSetPart, partID: partID, voiceID: voiceID, volume: volume, pan: pan})
 }
 
 // ScheduleSetTempo arranges for the sequencer's shared tempo (common.Tempo)
@@ -130,8 +127,7 @@ func (e *Engine) ScheduleSetTempo(atSample int64, bpm float64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.nextSchedSeq++
-	e.scheduled = append(e.scheduled, scheduledAction{atSample: atSample, seq: e.nextSchedSeq, kind: schedSetTempo, tempoBPM: bpm})
-	e.sortScheduled()
+	e.insertScheduled(scheduledAction{atSample: atSample, seq: e.nextSchedSeq, kind: schedSetTempo, tempoBPM: bpm})
 }
 
 // CancelScheduled discards every not-yet-fired scheduled action, FM and PCM
@@ -177,13 +173,25 @@ func (e *Engine) AnySounding(partIDs ...PartID) bool {
 	return false
 }
 
-func (e *Engine) sortScheduled() {
-	sort.Slice(e.scheduled, func(i, j int) bool {
-		if e.scheduled[i].atSample != e.scheduled[j].atSample {
-			return e.scheduled[i].atSample < e.scheduled[j].atSample
-		}
-		return e.scheduled[i].seq < e.scheduled[j].seq
-	})
+// insertScheduled adds a to e.scheduled, keeping it sorted by (atSample,
+// seq) the way the scheduler needs. Every Schedule* caller above issues
+// actions in non-decreasing atSample order already (go-fmml/player's
+// scheduleMore walks its merged timeline strictly forward), so the common
+// case is an O(1) tail append; sort.Search's binary-insert fallback only
+// matters if some future caller ever breaks that invariant. Replaces a
+// previous full sort.Slice on every single call, which cost O(n) or worse
+// per insert for no reason - directly competing, under e.mu, with the
+// audio-render goroutine's own lock needs (see engine.go's render).
+func (e *Engine) insertScheduled(a scheduledAction) {
+	n := len(e.scheduled)
+	if n == 0 || e.scheduled[n-1].atSample <= a.atSample {
+		e.scheduled = append(e.scheduled, a)
+		return
+	}
+	idx := sort.Search(n, func(i int) bool { return e.scheduled[i].atSample > a.atSample })
+	e.scheduled = append(e.scheduled, scheduledAction{})
+	copy(e.scheduled[idx+1:], e.scheduled[idx:n])
+	e.scheduled[idx] = a
 }
 
 // runDueScheduled fires every scheduled action whose atSample has been
