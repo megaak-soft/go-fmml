@@ -22,6 +22,33 @@ import (
 
 const bytesPerFrame = 8 // stereo, 32-bit float samples
 
+// renderAheadChunkFrames is how many frames backgroundRenderLoop synthesizes
+// per step (~11.6ms @44100Hz). Read's caller dictates nothing about how much
+// synthesis happens in one go anymore - without this, a caller that pulls in
+// large chunks (oto's own internal mux, in particular, pulls roughly half a
+// second at a time) would force render to do that much work in a single
+// e.mu-holding burst. On slower/older CPUs that burst can take long enough
+// to miss its real-time deadline outright (audible dropouts), and even when
+// it doesn't, briefly pegging a CPU core for that long competes with a host
+// game's own update/render loop for CPU time on a low-core machine. Keeping
+// each step this small bounds e.mu's (and ringMu's) hold time to a few
+// milliseconds of work no matter how it's being pulled.
+const renderAheadChunkFrames = 512
+
+// renderAheadBufferFrames is the look-ahead ring buffer's fixed capacity
+// (~185ms @44100Hz): how far past Read's caller backgroundRenderLoop is
+// allowed to render ahead. Large enough to comfortably absorb jitter between
+// render steps without running dry; small enough not to add much latency on
+// top of whatever buffering the host audio backend already applies on its
+// own (see NewEngineWithBufferSize's doc comment on that separate, larger
+// latency knob).
+const renderAheadBufferFrames = 8192
+
+// renderAheadPollInterval is how often backgroundRenderLoop rechecks the
+// ring for room once it's found the buffer full. Not audio-critical - it
+// only paces a background producer, never fires a note itself.
+const renderAheadPollInterval = 2 * time.Millisecond
+
 // Engine is the FM synthesis core: a bank of registered voices, a set of
 // multi-timbral parts, and the currently sounding notes across them. All
 // exported methods are safe to call concurrently with audio rendering;
@@ -76,6 +103,21 @@ type Engine struct {
 
 	ctx    *oto.Context
 	player *oto.Player
+
+	// ringMu/ring/renderStop/renderDone implement Read's look-ahead ring
+	// buffer (see renderAheadChunkFrames's doc comment for why this exists):
+	// backgroundRenderLoop continuously renders small steps into ring, and
+	// Read drains it instead of calling render itself for however much its
+	// caller asked for in one go. Lazily started by the first Read call
+	// (ensureBackgroundRenderStarted) - an Engine whose caller only ever
+	// calls render directly (every existing test; see newTestEngine) never
+	// starts it at all. Guarded by ringMu rather than mu: deliberately a
+	// separate lock from the one render/NoteOn/etc. use, so this package's
+	// normal (non-audio-thread) callers are never blocked behind it.
+	ringMu     sync.Mutex
+	ring       []byte
+	renderStop chan struct{}
+	renderDone chan struct{}
 }
 
 // NewEngine initializes the FM core and starts asynchronous audio output by
@@ -153,8 +195,12 @@ func newEngineWithOutput(sampleRate int, bufferSize time.Duration) (*Engine, err
 //
 // Either way, call the resulting player's Play method yourself; Engine has
 // nothing more to do with starting or owning playback once handed off like
-// this. Close is a no-op on an Engine built this way - closing the
-// player/context you created it for is your own responsibility.
+// this - except for Close, which you should still call when you're done
+// with the Engine even though there's no device to close here: the first
+// Read call lazily starts a small background goroutine (see
+// renderAheadChunkFrames's doc comment), and Close is what stops it.
+// Closing the player/context you created it for remains your own
+// responsibility.
 func NewEngineWithoutOutput(sampleRate int) *Engine {
 	if sampleRate <= 0 {
 		sampleRate = 44100
@@ -173,15 +219,119 @@ func NewEngineWithoutOutput(sampleRate int) *Engine {
 // Read implements io.Reader, filling buf with interleaved stereo
 // float32LE samples - see NewEngineWithoutOutput for feeding this into an
 // audio context/player your own program already owns. It's the exact same
-// rendering NewEngine's own internal oto player pulls from.
+// audio NewEngine's own internal oto player pulls, just drained from a
+// small internal look-ahead ring buffer instead of rendered fresh on every
+// call - see renderAheadChunkFrames's doc comment for why.
 func (e *Engine) Read(buf []byte) (int, error) {
-	return e.render(buf)
+	e.ensureBackgroundRenderStarted()
+	return e.readFromRing(buf)
 }
 
-// Close stops audio playback and releases the output player NewEngine
-// opened. A no-op (returns nil) on an Engine built with
-// NewEngineWithoutOutput, which never opened one.
+// ensureBackgroundRenderStarted lazily starts backgroundRenderLoop on the
+// first Read call, so an Engine that's only ever driven directly via
+// render (every existing test; see newTestEngine) never pays for the
+// goroutine/ring buffer at all.
+func (e *Engine) ensureBackgroundRenderStarted() {
+	e.ringMu.Lock()
+	defer e.ringMu.Unlock()
+	if e.renderStop != nil {
+		return
+	}
+	e.ring = make([]byte, 0, renderAheadBufferFrames*bytesPerFrame)
+	e.renderStop = make(chan struct{})
+	e.renderDone = make(chan struct{})
+	go e.backgroundRenderLoop(e.renderStop, e.renderDone)
+}
+
+// backgroundRenderLoop is Read's actual producer: it keeps e.ring topped up
+// with small (renderAheadChunkFrames), freshly-rendered steps, stopping
+// when stop is closed. Each step holds ringMu - and, inside render, mu -
+// only for that small step's worth of work, never for however much a
+// caller's single Read happens to ask for (see renderAheadChunkFrames's
+// doc comment). Holding ringMu across the render call itself (rather than
+// releasing it first) is what keeps this from ever racing with
+// readFromRing's own fallback render call below over which sample comes
+// next.
+func (e *Engine) backgroundRenderLoop(stop <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
+	chunk := make([]byte, renderAheadChunkFrames*bytesPerFrame)
+	capBytes := renderAheadBufferFrames * bytesPerFrame
+	for {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+
+		e.ringMu.Lock()
+		if len(e.ring)+len(chunk) > capBytes {
+			e.ringMu.Unlock()
+			select {
+			case <-stop:
+				return
+			case <-time.After(renderAheadPollInterval):
+			}
+			continue
+		}
+		n, _ := e.render(chunk)
+		e.ring = append(e.ring, chunk[:n]...)
+		e.ringMu.Unlock()
+	}
+}
+
+// readFromRing implements Read: it drains whatever's already been rendered
+// ahead into e.ring, and only falls back to rendering directly (still
+// under ringMu, so it can never race with backgroundRenderLoop over
+// ordering) for a shortfall - which only ever happens right at startup,
+// before the background goroutine has caught up, or if it's fallen behind
+// on exceptionally slow hardware. Either way, Read's caller always gets
+// len(buf) bytes back, exactly like before this ring buffer existed.
+func (e *Engine) readFromRing(buf []byte) (int, error) {
+	e.ringMu.Lock()
+	defer e.ringMu.Unlock()
+
+	n := copy(buf, e.ring)
+	e.ring = e.ring[:copy(e.ring, e.ring[n:])]
+
+	if n < len(buf) {
+		m, err := e.render(buf[n:])
+		if err != nil {
+			return n, err
+		}
+		n += m
+	}
+	return n, nil
+}
+
+// stopBackgroundRender stops backgroundRenderLoop and waits for it to exit,
+// if Read ever started it in the first place - a no-op otherwise, so
+// calling Close on an Engine whose Read was never called (every existing
+// test; an Engine embedded via NewEngineWithoutOutput whose caller happens
+// not to use Read) stays exactly as cheap as before. Clearing
+// renderStop/renderDone back to nil (rather than leaving the now-closed
+// channel in place) makes this safe to call more than once - e.g. two
+// concurrent Close calls - without double-closing stop.
+func (e *Engine) stopBackgroundRender() {
+	e.ringMu.Lock()
+	stop, done := e.renderStop, e.renderDone
+	e.renderStop, e.renderDone = nil, nil
+	e.ringMu.Unlock()
+	if stop == nil {
+		return
+	}
+	close(stop)
+	<-done
+}
+
+// Close stops go-fmml's own internal background rendering goroutine (see
+// renderAheadChunkFrames's doc comment), if Read ever started one, and -
+// for an Engine built with NewEngine/NewEngineWithBufferSize - also stops
+// audio playback and releases the output player it opened. Call this even
+// on an Engine built with NewEngineWithoutOutput (see that function's doc
+// comment): there's no device for it to close there, but it's still what
+// stops the background goroutine from outliving the Engine.
 func (e *Engine) Close() error {
+	e.stopBackgroundRender()
 	if e.player == nil {
 		return nil
 	}
