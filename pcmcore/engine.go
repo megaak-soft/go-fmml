@@ -362,11 +362,10 @@ type scheduledAction struct {
 // partID once the shared sample clock reaches atSample.
 func (e *Engine) ScheduleTriggerOneShot(atSample int64, partID PartID, noteNumber uint8, velocity uint8) {
 	e.nextSchedSeq++
-	e.scheduled = append(e.scheduled, scheduledAction{
+	e.insertScheduled(scheduledAction{
 		atSample: atSample, seq: e.nextSchedSeq, kind: schedOneShotTrigger,
 		partID: partID, noteNumber: noteNumber, velocity: velocity,
 	})
-	e.sortScheduled()
 }
 
 // ScheduleNoteOnLong arranges for a Long voice note to sound on partID once
@@ -390,11 +389,10 @@ func (e *Engine) ScheduleNoteOnLongWithBend(atSample int64, partID PartID, noteN
 		return err
 	}
 	e.nextSchedSeq++
-	e.scheduled = append(e.scheduled, scheduledAction{
+	e.insertScheduled(scheduledAction{
 		atSample: atSample, seq: e.nextSchedSeq, kind: schedLongNoteOn,
 		partID: partID, noteNumber: noteNumber, noteType: noteType, sustain: sustain, velocity: velocity, bend: bend,
 	})
-	e.sortScheduled()
 	return nil
 }
 
@@ -407,16 +405,14 @@ func (e *Engine) ScheduleNoteOnLongWithBend(atSample int64, partID PartID, noteN
 // ever cuts a note off mid-waveform.
 func (e *Engine) ScheduleForceStopPart(atSample int64, partID PartID) {
 	e.nextSchedSeq++
-	e.scheduled = append(e.scheduled, scheduledAction{atSample: atSample, seq: e.nextSchedSeq, kind: schedForceStopPart, partID: partID})
-	e.sortScheduled()
+	e.insertScheduled(scheduledAction{atSample: atSample, seq: e.nextSchedSeq, kind: schedForceStopPart, partID: partID})
 }
 
 // ScheduleSetPart arranges for partID's voice/volume/pan assignment to
 // change once the shared sample clock reaches atSample.
 func (e *Engine) ScheduleSetPart(atSample int64, partID PartID, voiceID VoiceID, volume, pan float64) {
 	e.nextSchedSeq++
-	e.scheduled = append(e.scheduled, scheduledAction{atSample: atSample, seq: e.nextSchedSeq, kind: schedSetPart, partID: partID, voiceID: voiceID, volume: volume, pan: pan})
-	e.sortScheduled()
+	e.insertScheduled(scheduledAction{atSample: atSample, seq: e.nextSchedSeq, kind: schedSetPart, partID: partID, voiceID: voiceID, volume: volume, pan: pan})
 }
 
 // CancelScheduled discards every not-yet-fired scheduled action.
@@ -424,13 +420,19 @@ func (e *Engine) CancelScheduled() {
 	e.scheduled = nil
 }
 
-func (e *Engine) sortScheduled() {
-	sort.Slice(e.scheduled, func(i, j int) bool {
-		if e.scheduled[i].atSample != e.scheduled[j].atSample {
-			return e.scheduled[i].atSample < e.scheduled[j].atSample
-		}
-		return e.scheduled[i].seq < e.scheduled[j].seq
-	})
+// insertScheduled mirrors fmcore.Engine's identical method: see its doc
+// comment for why a plain tail append replaces a full sort.Slice on every
+// call.
+func (e *Engine) insertScheduled(a scheduledAction) {
+	n := len(e.scheduled)
+	if n == 0 || e.scheduled[n-1].atSample <= a.atSample {
+		e.scheduled = append(e.scheduled, a)
+		return
+	}
+	idx := sort.Search(n, func(i int) bool { return e.scheduled[i].atSample > a.atSample })
+	e.scheduled = append(e.scheduled, scheduledAction{})
+	copy(e.scheduled[idx+1:], e.scheduled[idx:n])
+	e.scheduled[idx] = a
 }
 
 func (e *Engine) runDueScheduled() {
