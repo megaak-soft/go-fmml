@@ -168,14 +168,27 @@ automatic end-of-song fade, this can be called explicitly at any time and applie
 <code>loop: true</code> song.</p></div>
 
 <div class="method"><h3>player.SetMasterVolume(engine Engine, volume float64)</h3><span class="badge">Volume</span>
-<p>Overwrites the master volume with a real value on the same 0-127 scale as <code>[global]</code>'s
-volume. If called during playback it glides smoothly over about 0.3 seconds; otherwise it takes
-effect immediately.</p></div>
+<p>Overwrites the engine's own persistent master volume (0-127 scale, default 100) with a real value.
+This is a separate value from <code>[global]</code>'s volume (which <code>SetSequenceVolume</code>
+below controls) - it survives across however many sequences get Played. If called during playback
+it glides smoothly over about 0.3 seconds; otherwise it takes effect immediately.</p></div>
 
-<div class="method"><h3>player.SetMasterVolumePercent(engine Engine, percent float64)</h3><span class="badge">Volume</span>
-<p>Sets the master volume as a percentage, where 100 equals the most recently loaded sequence's own
-<code>[global]</code> volume value (50 = half that volume). The same smooth-glide-during-playback
-behavior as <code>SetMasterVolume</code> applies.</p></div>
+<div class="method"><h3>player.SetMasterVolumePercent(engine Engine, percent float64) / RestoreMasterVolumePercent(engine Engine)</h3><span class="badge">Volume</span>
+<p><code>SetMasterVolumePercent</code> snapshots the master volume's actual value the first time it's
+called as the "100%" base, and every subsequent call keeps computing against that same snapshot
+(so repeated calls never compound). <code>RestoreMasterVolumePercent</code> (no arguments) glides
+back to that snapshot and ends the session; it's a no-op if <code>SetMasterVolumePercent</code> was
+never called. Calling <code>SetMasterVolume</code> clears any pending snapshot.</p></div>
+
+<div class="method"><h3>player.SetSequenceVolume(engine Engine, volume float64)</h3><span class="badge">Volume / Phase 9</span>
+<p>Overwrites the currently loaded sequence's own <code>[global]</code> volume (its relative volume)
+with a real value. Reset to that sequence's own written value every time <code>Play</code> starts a
+new sequence. The final output level is <code>SetMasterVolume</code>'s value multiplied by this
+one.</p></div>
+
+<div class="method"><h3>player.SetSequenceVolumePercent(engine Engine, percent float64) / RestoreSequenceVolumePercent(engine Engine)</h3><span class="badge">Volume / Phase 9</span>
+<p>The same snapshot-based percentage mechanism as <code>SetMasterVolumePercent</code>/
+<code>RestoreMasterVolumePercent</code>, applied to the sequence-volume channel instead.</p></div>
 
 <div class="method"><h3>player.Pause() error</h3><span class="badge">Playback control</span>
 <p>Pauses the currently playing sequence in place (with a short fade-out to avoid a click). Returns
@@ -231,16 +244,45 @@ and duration in ms.</p></div>
 <div class="method"><h3>(*Engine) SetPCMPart(id pcmcore.PartID, voice pcmcore.VoiceID, volume, pan float64) error</h3><span class="badge">PCM part setup</span>
 <p>Assigns a voice, volume, and pan to a given PCM part ('A' through 'P').</p></div>
 
-<div class="method"><h3>(*Engine) SetMasterVolume(volume float64) / SetMasterVolumeSmooth(target, rampSeconds float64)</h3><span class="badge">Volume</span>
-<p>Sets the engine-wide master volume (0.0-1.0), instantly or with a smooth ramp. The
-<code>player</code> package's volume API is a wrapper over these.</p></div>
+<div class="method"><h3>(*Engine) SetMasterVolume(volume float64) / SetMasterVolumeSmooth(target, rampSeconds float64) / MasterVolumeTarget() float64</h3><span class="badge">Volume</span>
+<p>Sets/reads the engine's own persistent master volume (0.0-1.0, default 100/127), instantly or
+with a smooth ramp. The <code>player</code> package's <code>SetMasterVolume</code> API is a wrapper
+over these.</p></div>
 
-<div class="method"><h3>(*Engine) SetReverb(enabled bool, kind string, timeSeconds, level float64) / SetPartReverbSend(id PartID, send float64)</h3><span class="badge">Reverb</span>
+<div class="method"><h3>(*Engine) SetSequenceVolume(volume float64) / SetSequenceVolumeSmooth(target, rampSeconds float64) / SequenceVolumeTarget() float64</h3><span class="badge">Volume / Phase 9</span>
+<p>Sets/reads the currently playing sequence's own relative volume (0.0-1.0), instantly or with a
+smooth ramp. The final output level is <code>SetMasterVolume</code>'s value multiplied by this one.
+<code>player</code>'s <code>Play</code>/<code>Pause</code>/<code>Resume</code>/<code>Stop</code>/
+fade methods only ever touch this channel, never the engine's own master volume.</p></div>
+
+<div class="method"><h3>(*Engine) SetReverb(enabled bool, kind string, timeSeconds, level float64) / SetPartReverbSend(id PartID, send float64) / ReverbInfo() (enabled bool, kind string, timeSeconds, level float64)</h3><span class="badge">Reverb</span>
 <p>Enables/configures the master reverb (type: <code>"simple"</code> = Schroeder, <code>"normal"</code>
-= FDN, plus reverb time and level), and sets a per-part send level.</p></div>
+= FDN, plus reverb time and level), and sets a per-part send level. <code>ReverbInfo</code> reads
+back whatever the last <code>SetReverb</code> call passed in (a plain getter - no enable toggle
+needed).</p></div>
+
+<div class="method"><h3>(*Engine) SetInspectionEnabled(enabled bool) / InspectionEnabled() bool</h3><span class="badge">External tooling / Phase 9</span>
+<p>Turns <code>PartSnapshots</code>/<code>PCMPartSnapshots</code>/<code>GetVoice</code>/
+<code>GetPCMVoice</code> below on or off. Off by default, so a normal game embedding pays nothing
+for it. Turn it on when building an external tool on top of a running Engine - a piano-roll/mixer
+display, a live FM/PCM voice-parameter editor.</p></div>
+
+<div class="method"><h3>(*Engine) PartSnapshots() ([]PartSnapshot, bool) / PCMPartSnapshots() ([]pcmcore.PartSnapshot, bool)</h3><span class="badge">External tooling / Phase 9</span>
+<p>While <code>SetInspectionEnabled(true)</code>, reads back each part's current voice ID, volume,
+pan, reverb send, and currently-sounding note(s) (note number, velocity, whether it's releasing).
+No internal throttling is done - pace your own polling to whatever frequency keeps CPU cost
+acceptable. Reports <code>ok=false</code> while disabled.</p></div>
+
+<div class="method"><h3>(*Engine) GetVoice(id VoiceID) (Voice, bool) / GetPCMVoice(id pcmcore.VoiceID) (pcmcore.Voice, bool)</h3><span class="badge">External tooling / Phase 9</span>
+<p>While <code>SetInspectionEnabled(true)</code>, reads back a voice previously registered via
+<code>RegisterVoice</code>/<code>RegisterPCMVoice</code>. To edit a voice, keep using
+<code>RegisterVoice</code>/<code>RegisterPCMVoice</code> as before - a change only affects the
+<em>next</em> note triggered on that voice ID, never one already sounding.</p></div>
 
 <div class="method"><h3>(*Engine) Close() error</h3><span class="badge">Shutdown</span>
-<p>Closes the audio output device (when opened via <code>NewEngine</code>).</p></div>
+<p>Closes the audio output device (when opened via <code>NewEngine</code>). Even with
+<code>NewEngineWithoutOutput</code> (no device of its own), keep calling this when you're done with
+the Engine: it's what stops the internal background look-ahead rendering goroutine.</p></div>
 
 <p class="note">The above is an excerpt of the main methods intended to be called directly from an
 application. The <code>Schedule*</code> methods (<code>ScheduleNoteOn</code> and similar - a

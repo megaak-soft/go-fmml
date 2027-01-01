@@ -33,7 +33,11 @@ type fakeEngine struct {
 	forceStops         []fakeForceStop
 	masterVolume       float64
 	masterVolumeSmooth []fakeMasterVolumeSmooth
-	tempoChanges       []fakeTempoChange
+
+	sequenceVolume       float64
+	sequenceVolumeSmooth []fakeMasterVolumeSmooth
+
+	tempoChanges []fakeTempoChange
 
 	sampleRate int
 	start      time.Time
@@ -229,6 +233,25 @@ func (f *fakeEngine) MasterVolumeTarget() float64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.masterVolume
+}
+
+func (f *fakeEngine) SetSequenceVolume(volume float64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sequenceVolume = volume
+}
+
+func (f *fakeEngine) SetSequenceVolumeSmooth(target float64, rampSeconds float64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sequenceVolume = target
+	f.sequenceVolumeSmooth = append(f.sequenceVolumeSmooth, fakeMasterVolumeSmooth{target, rampSeconds})
+}
+
+func (f *fakeEngine) SequenceVolumeTarget() float64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sequenceVolume
 }
 
 func (f *fakeEngine) ScheduleSetTempo(atSample int64, bpm float64) {
@@ -1230,9 +1253,13 @@ func TestPlayPCMUnknownVoiceSkipsPartWithoutError(t *testing.T) {
 	}
 }
 
-func TestPlaySetsEngineMasterVolume(t *testing.T) {
+// TestPlaySetsEngineSequenceVolume confirms Play applies the sequence's
+// own [global] volume to the sequence-volume channel (Phase 9) - not to
+// the engine's separate, persistent master volume (see
+// TestNewPlaybackNeverTouchesEngineMasterVolume in phase7_test.go).
+func TestPlaySetsEngineSequenceVolume(t *testing.T) {
 	seq := testSequence(false)
-	seq.MasterVolume = 0.5
+	seq.SequenceVolume = 0.5
 	memory.StoreSequence(seq)
 	defer memory.ClearSequences()
 
@@ -1244,8 +1271,8 @@ func TestPlaySetsEngineMasterVolume(t *testing.T) {
 
 	fe.mu.Lock()
 	defer fe.mu.Unlock()
-	if fe.masterVolume != 0.5 {
-		t.Fatalf("expected engine.SetMasterVolume(0.5) to be called, got %f", fe.masterVolume)
+	if fe.sequenceVolume != 0.5 {
+		t.Fatalf("expected engine.SetSequenceVolume(0.5) to be called, got %f", fe.sequenceVolume)
 	}
 }
 

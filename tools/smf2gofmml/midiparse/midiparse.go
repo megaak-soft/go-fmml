@@ -14,6 +14,7 @@ package midiparse
 import (
 	"encoding/binary"
 	"fmt"
+	"sort"
 )
 
 // NoteEvent is one decoded MIDI note (on tick -> off tick pair), in the raw
@@ -35,14 +36,31 @@ type ParsedTrack struct {
 	PanCC10   *int
 }
 
+// TimeSignature is one Standard MIDI File time-signature meta event
+// (0xFF 0x58), at its absolute tick position in the source file's own
+// division (not yet scaled to go-fmml's internal tick grid - that's
+// convert's job, same as NoteEvent's ticks). Phase 9: captured purely so
+// smf2gofmml can round-trip it into the generated MML's [conductor] "N/D"
+// command - go-fmml's own playback never reads time signature itself.
+type TimeSignature struct {
+	AtTick      int
+	Numerator   int
+	Denominator int
+}
+
 // SMFResult is a whole parsed Standard MIDI File: header fields plus every
-// track's decoded content, in original track order.
+// track's decoded content, in original track order, plus every track's
+// time-signature meta events merged into one tick-ordered slice (a
+// Format 1 file conventionally puts these on track 0, but nothing here
+// assumes that - any track's own time-signature events are collected the
+// same way).
 type SMFResult struct {
-	Format   int
-	Division int
-	TempoBPM float64
-	SongName string
-	Tracks   []ParsedTrack
+	Format         int
+	Division       int
+	TempoBPM       float64
+	SongName       string
+	Tracks         []ParsedTrack
+	TimeSignatures []TimeSignature
 }
 
 // readVarLen decodes one MIDI variable-length quantity starting at pos: up
@@ -96,7 +114,7 @@ func ParseSMF(data []byte) (*SMFResult, error) {
 			return nil, fmt.Errorf("track %d: chunk length exceeds file size", t)
 		}
 
-		track, tempo, err := parseTrackChunk(data[chunkStart:chunkEnd])
+		track, tempo, timeSigs, err := parseTrackChunk(data[chunkStart:chunkEnd])
 		if err != nil {
 			return nil, fmt.Errorf("track %d: %w", t, err)
 		}
@@ -107,6 +125,7 @@ func ParseSMF(data []byte) (*SMFResult, error) {
 			result.SongName = track.Name
 		}
 		result.Tracks = append(result.Tracks, track)
+		result.TimeSignatures = append(result.TimeSignatures, timeSigs...)
 
 		pos = chunkEnd
 	}
@@ -117,6 +136,9 @@ func ParseSMF(data []byte) (*SMFResult, error) {
 	if result.SongName == "" {
 		result.SongName = "untitled"
 	}
+	sort.Slice(result.TimeSignatures, func(i, j int) bool {
+		return result.TimeSignatures[i].AtTick < result.TimeSignatures[j].AtTick
+	})
 	return result, nil
 }
 
@@ -124,9 +146,11 @@ func ParseSMF(data []byte) (*SMFResult, error) {
 // event, repeated), tracking running status per the SMF spec, and pairs
 // note-on/note-off events (a note-on with velocity 0 counts as a note-off)
 // via a per-note-number onset stack so overlapping same-pitch notes resolve
-// in the order they were struck.
-func parseTrackChunk(data []byte) (ParsedTrack, float64, error) {
+// in the order they were struck. Also collects every time-signature meta
+// event this chunk contains (see TimeSignature's doc comment).
+func parseTrackChunk(data []byte) (ParsedTrack, float64, []TimeSignature, error) {
 	var track ParsedTrack
+	var timeSigs []TimeSignature
 	tempoBPM := 0.0
 	pos := 0
 	tick := 0
@@ -145,7 +169,7 @@ func parseTrackChunk(data []byte) (ParsedTrack, float64, error) {
 	for pos < len(data) {
 		delta, newPos, err := readVarLen(data, pos)
 		if err != nil {
-			return track, tempoBPM, err
+			return track, tempoBPM, timeSigs, err
 		}
 		pos = newPos
 		tick += delta
@@ -159,15 +183,15 @@ func parseTrackChunk(data []byte) (ParsedTrack, float64, error) {
 			pos++
 			metaType, err := readByte()
 			if err != nil {
-				return track, tempoBPM, err
+				return track, tempoBPM, timeSigs, err
 			}
 			length, newPos2, err := readVarLen(data, pos)
 			if err != nil {
-				return track, tempoBPM, err
+				return track, tempoBPM, timeSigs, err
 			}
 			pos = newPos2
 			if length < 0 || pos+length > len(data) {
-				return track, tempoBPM, fmt.Errorf("meta event length overruns track")
+				return track, tempoBPM, timeSigs, fmt.Errorf("meta event length overruns track")
 			}
 			payload := data[pos : pos+length]
 			pos += length
@@ -184,6 +208,19 @@ func parseTrackChunk(data []byte) (ParsedTrack, float64, error) {
 						tempoBPM = 60000000.0 / float64(micros)
 					}
 				}
+			case 0x58:
+				// Time Signature: numerator, denominator (as a power-of-2
+				// exponent - denominator 4 means "quarter note" and is
+				// encoded as 2, since 2^2=4), MIDI clocks per metronome
+				// click, 32nd notes per quarter note. Only the first two
+				// bytes matter here (see TimeSignature's doc comment).
+				if length >= 2 && payload[0] > 0 {
+					timeSigs = append(timeSigs, TimeSignature{
+						AtTick:      tick,
+						Numerator:   int(payload[0]),
+						Denominator: 1 << payload[1],
+					})
+				}
 			case 0x2F:
 				pos = len(data)
 			}
@@ -194,11 +231,11 @@ func parseTrackChunk(data []byte) (ParsedTrack, float64, error) {
 			pos++
 			length, newPos2, err := readVarLen(data, pos)
 			if err != nil {
-				return track, tempoBPM, err
+				return track, tempoBPM, timeSigs, err
 			}
 			pos = newPos2 + length
 			if pos > len(data) {
-				return track, tempoBPM, fmt.Errorf("sysex event length overruns track")
+				return track, tempoBPM, timeSigs, fmt.Errorf("sysex event length overruns track")
 			}
 			continue
 		}
@@ -211,7 +248,7 @@ func parseTrackChunk(data []byte) (ParsedTrack, float64, error) {
 		} else {
 			status = runningStatus
 			if status == 0 {
-				return track, tempoBPM, fmt.Errorf("running status used before any status byte was seen")
+				return track, tempoBPM, timeSigs, fmt.Errorf("running status used before any status byte was seen")
 			}
 		}
 
@@ -219,21 +256,21 @@ func parseTrackChunk(data []byte) (ParsedTrack, float64, error) {
 		case 0x80:
 			note, err := readByte()
 			if err != nil {
-				return track, tempoBPM, err
+				return track, tempoBPM, timeSigs, err
 			}
 			if _, err := readByte(); err != nil {
-				return track, tempoBPM, err
+				return track, tempoBPM, timeSigs, err
 			}
 			closeNote(pending, &track, note, tick)
 
 		case 0x90:
 			note, err := readByte()
 			if err != nil {
-				return track, tempoBPM, err
+				return track, tempoBPM, timeSigs, err
 			}
 			vel, err := readByte()
 			if err != nil {
-				return track, tempoBPM, err
+				return track, tempoBPM, timeSigs, err
 			}
 			if vel == 0 {
 				closeNote(pending, &track, note, tick)
@@ -244,11 +281,11 @@ func parseTrackChunk(data []byte) (ParsedTrack, float64, error) {
 		case 0xA0, 0xB0, 0xE0:
 			b1, err := readByte()
 			if err != nil {
-				return track, tempoBPM, err
+				return track, tempoBPM, timeSigs, err
 			}
 			b2, err := readByte()
 			if err != nil {
-				return track, tempoBPM, err
+				return track, tempoBPM, timeSigs, err
 			}
 			if status&0xF0 == 0xB0 {
 				switch b1 {
@@ -267,11 +304,11 @@ func parseTrackChunk(data []byte) (ParsedTrack, float64, error) {
 
 		case 0xC0, 0xD0:
 			if _, err := readByte(); err != nil {
-				return track, tempoBPM, err
+				return track, tempoBPM, timeSigs, err
 			}
 
 		default:
-			return track, tempoBPM, fmt.Errorf("unsupported status byte 0x%02X", status)
+			return track, tempoBPM, timeSigs, fmt.Errorf("unsupported status byte 0x%02X", status)
 		}
 	}
 
@@ -283,7 +320,7 @@ func parseTrackChunk(data []byte) (ParsedTrack, float64, error) {
 		}
 	}
 
-	return track, tempoBPM, nil
+	return track, tempoBPM, timeSigs, nil
 }
 
 func closeNote(pending map[uint8][]int, track *ParsedTrack, note uint8, offTick int) {

@@ -180,12 +180,14 @@ type playback struct {
 	timelineIdx  int   // index into timeline of the next event to schedule
 	pausedAtTick int
 
-	// savedMasterVolumeTarget captures the engine's master volume target
-	// (see fmcore.Engine.MasterVolumeTarget) at the moment pause() fades it
-	// to 0, so resume() knows what level to glide back up to - which may
-	// not be seq.MasterVolume if the caller changed it mid-playback (see
-	// SetMasterVolume/SetMasterVolumePercent).
-	savedMasterVolumeTarget float64
+	// savedSequenceVolumeTarget captures the engine's sequence-volume target
+	// (see fmcore.Engine.SequenceVolumeTarget) at the moment pause() fades
+	// it to 0, so resume() knows what level to glide back up to - which may
+	// not be seq.SequenceVolume if the caller changed it mid-playback (see
+	// SetSequenceVolume/SetSequenceVolumePercent). Fading the engine's own
+	// SetMasterVolume here instead would be wrong (Phase 9): that channel
+	// is meant to survive Pause/Resume/Stop entirely untouched.
+	savedSequenceVolumeTarget float64
 
 	refillStop chan struct{}
 	refillDone chan struct{}
@@ -205,19 +207,34 @@ var (
 	mu      sync.Mutex
 	current *playback
 
-	// lastLoadedMasterVolume is the most recently Play'd (or FadeIn/
-	// FadeOut-Play'd) sequence's own original [global] volume, in [0,1] -
-	// the "100%" SetMasterVolumePercent measures against. Set once per
-	// newPlayback call and, unlike current, deliberately not cleared by
-	// Stop, so a percentage-based volume change still has a base to work
-	// from even after playback stops.
-	lastLoadedMasterVolume float64 = 1.0
+	// hasMasterVolumePercentBase/masterVolumePercentBase implement
+	// SetMasterVolumePercent/RestoreMasterVolumePercent's "snapshot the
+	// value right before the first percent-based change" base (Phase 9):
+	// the first SetMasterVolumePercent call after either a SetMasterVolume
+	// call or a RestoreMasterVolumePercent call captures the engine's
+	// current master-volume target as masterVolumePercentBase, and every
+	// subsequent SetMasterVolumePercent call (until the next Restore or
+	// absolute Set) computes its result against that same captured value -
+	// never against an already-percent-adjusted one, so repeated percent
+	// calls don't compound. RestoreMasterVolumePercent glides back to it
+	// and clears hasMasterVolumePercentBase; SetMasterVolume also clears
+	// it, since an explicit absolute value makes any pending percent
+	// session stale. hasSequenceVolumePercentBase/sequenceVolumePercentBase
+	// are the identical mechanism for SetSequenceVolumePercent/
+	// RestoreSequenceVolumePercent, additionally cleared at the start of
+	// every newPlayback (see its own doc comment).
+	hasMasterVolumePercentBase bool
+	masterVolumePercentBase    float64
+
+	hasSequenceVolumePercentBase bool
+	sequenceVolumePercentBase    float64
 )
 
 // masterVolumeChangeSeconds is how long a mid-playback SetMasterVolume/
-// SetMasterVolumePercent call takes to glide to its new value (CLAUDE.md's
-// master-volume-change methods): long enough to mask a step in level as a
-// change rather than a jump, short enough to feel responsive.
+// SetMasterVolumePercent/SetSequenceVolume/SetSequenceVolumePercent call
+// takes to glide to its new value (CLAUDE.md's volume-change methods):
+// long enough to mask a step in level as a change rather than a jump,
+// short enough to feel responsive.
 const masterVolumeChangeSeconds = 0.3
 
 func clampVolume01(v float64) float64 {
@@ -230,26 +247,57 @@ func clampVolume01(v float64) float64 {
 	return v
 }
 
-// SetMasterVolume overwrites the engine's master volume with volume, on
-// [global]'s own 0-127 scale (CLAUDE.md's master-volume-change method (1)).
-// Callable before or during playback: if a sequence is currently playing,
-// the change glides in smoothly over masterVolumeChangeSeconds instead of
-// jumping instantly; otherwise it takes effect immediately, ready for the
-// next Play. engine must be the same Engine instance passed to Play.
+// SetMasterVolume overwrites the engine's own persistent master volume
+// with volume, on [global]'s own 0-127 scale (CLAUDE.md's Phase 9
+// master-volume-change method (1)). Unlike SetSequenceVolume, this is
+// never touched by Play/Pause/Resume/Stop/the Fade* methods - it survives
+// across however many sequences get Played. Callable before or during
+// playback: if a sequence is currently playing, the change glides in
+// smoothly over masterVolumeChangeSeconds instead of jumping instantly;
+// otherwise it takes effect immediately. engine must be the same Engine
+// instance passed to Play. Clears any pending SetMasterVolumePercent
+// session (see RestoreMasterVolumePercent).
 func SetMasterVolume(engine Engine, volume float64) {
+	mu.Lock()
+	hasMasterVolumePercentBase = false
+	mu.Unlock()
 	applyMasterVolume(engine, clampVolume01(volume/127))
 }
 
 // SetMasterVolumePercent is SetMasterVolume's percentage-based counterpart
-// (CLAUDE.md's master-volume-change method (2)): percent is relative to the
-// most recently loaded sequence's own original [global] volume (100 = that
-// value unchanged, 50 = half of it) rather than to full scale. Same
-// before/during-playback and glide behavior as SetMasterVolume.
+// (CLAUDE.md's Phase 9 master-volume-change method (2)): percent is
+// relative to whatever the master volume actually was immediately before
+// this percent-adjustment session began (100 = that value unchanged, 50 =
+// half of it) - see the hasMasterVolumePercentBase var's doc comment for
+// exactly when that snapshot is taken. Same before/during-playback and
+// glide behavior as SetMasterVolume.
 func SetMasterVolumePercent(engine Engine, percent float64) {
 	mu.Lock()
-	base := lastLoadedMasterVolume
+	if !hasMasterVolumePercentBase {
+		masterVolumePercentBase = engine.MasterVolumeTarget()
+		hasMasterVolumePercentBase = true
+	}
+	base := masterVolumePercentBase
 	mu.Unlock()
 	applyMasterVolume(engine, clampVolume01(base*percent/100))
+}
+
+// RestoreMasterVolumePercent glides the master volume back to whatever it
+// was immediately before the current SetMasterVolumePercent session began
+// (CLAUDE.md's Phase 9 master-volume-restore method), then ends that
+// session. A no-op if SetMasterVolumePercent hasn't been called since the
+// last SetMasterVolume/RestoreMasterVolumePercent call. Same
+// before/during-playback and glide behavior as SetMasterVolume.
+func RestoreMasterVolumePercent(engine Engine) {
+	mu.Lock()
+	if !hasMasterVolumePercentBase {
+		mu.Unlock()
+		return
+	}
+	base := masterVolumePercentBase
+	hasMasterVolumePercentBase = false
+	mu.Unlock()
+	applyMasterVolume(engine, base)
 }
 
 func applyMasterVolume(engine Engine, normalized float64) {
@@ -261,6 +309,62 @@ func applyMasterVolume(engine Engine, normalized float64) {
 		return
 	}
 	engine.SetMasterVolume(normalized)
+}
+
+// SetSequenceVolume overwrites the currently loaded sequence's own
+// relative volume with volume, on [global]'s own 0-127 scale (CLAUDE.md's
+// Phase 9 sequence-volume-change method (1)) - multiplied together with
+// the engine's separate SetMasterVolume rather than replacing it. Play
+// resets this to the sequence's own written [global] volume every time a
+// new sequence starts; call this/SetSequenceVolumePercent to override
+// that afterward. Same before/during-playback and glide behavior as
+// SetMasterVolume. Clears any pending SetSequenceVolumePercent session.
+func SetSequenceVolume(engine Engine, volume float64) {
+	mu.Lock()
+	hasSequenceVolumePercentBase = false
+	mu.Unlock()
+	applySequenceVolume(engine, clampVolume01(volume/127))
+}
+
+// SetSequenceVolumePercent is SetSequenceVolume's percentage-based
+// counterpart (CLAUDE.md's Phase 9 sequence-volume-change method (2)) -
+// see SetMasterVolumePercent's doc comment; the identical snapshot-based
+// percentage mechanism, applied to the sequence-volume channel instead.
+func SetSequenceVolumePercent(engine Engine, percent float64) {
+	mu.Lock()
+	if !hasSequenceVolumePercentBase {
+		sequenceVolumePercentBase = engine.SequenceVolumeTarget()
+		hasSequenceVolumePercentBase = true
+	}
+	base := sequenceVolumePercentBase
+	mu.Unlock()
+	applySequenceVolume(engine, clampVolume01(base*percent/100))
+}
+
+// RestoreSequenceVolumePercent is RestoreMasterVolumePercent's counterpart
+// for the sequence-volume channel (CLAUDE.md's Phase 9
+// sequence-volume-restore method).
+func RestoreSequenceVolumePercent(engine Engine) {
+	mu.Lock()
+	if !hasSequenceVolumePercentBase {
+		mu.Unlock()
+		return
+	}
+	base := sequenceVolumePercentBase
+	hasSequenceVolumePercentBase = false
+	mu.Unlock()
+	applySequenceVolume(engine, base)
+}
+
+func applySequenceVolume(engine Engine, normalized float64) {
+	mu.Lock()
+	p := current
+	mu.Unlock()
+	if p != nil && p.isPlaying() {
+		engine.SetSequenceVolumeSmooth(normalized, masterVolumeChangeSeconds)
+		return
+	}
+	engine.SetSequenceVolume(normalized)
 }
 
 // Play starts asynchronous playback of the previously loaded sequence
@@ -347,7 +451,7 @@ func FadeInPlay(engine Engine, sequenceID string, fadeSeconds float64, onComplet
 
 	p := newPlayback(engine, seq)
 	p.onComplete = onComplete
-	engine.SetMasterVolume(0) // override newPlayback's own instant full-volume set
+	engine.SetSequenceVolume(0) // override newPlayback's own instant full-volume set
 
 	mu.Lock()
 	if current != nil {
@@ -357,7 +461,7 @@ func FadeInPlay(engine Engine, sequenceID string, fadeSeconds float64, onComplet
 	mu.Unlock()
 
 	p.startWithOffset(seq.StartOffsetTicks)
-	engine.SetMasterVolumeSmooth(seq.MasterVolume, fadeSeconds)
+	engine.SetSequenceVolumeSmooth(seq.SequenceVolume, fadeSeconds)
 	return nil
 }
 
@@ -400,7 +504,7 @@ func FadeInOutPlay(engine Engine, sequenceID string, fadeSeconds float64, onComp
 
 	p := newPlayback(engine, seq)
 	p.onComplete = onComplete
-	engine.SetMasterVolume(0)
+	engine.SetSequenceVolume(0)
 
 	mu.Lock()
 	if current != nil {
@@ -410,7 +514,7 @@ func FadeInOutPlay(engine Engine, sequenceID string, fadeSeconds float64, onComp
 	mu.Unlock()
 
 	p.startWithOffset(seq.StartOffsetTicks)
-	engine.SetMasterVolumeSmooth(seq.MasterVolume, fadeSeconds)
+	engine.SetSequenceVolumeSmooth(seq.SequenceVolume, fadeSeconds)
 	p.scheduleAutoFadeOut(fadeSeconds)
 	return nil
 }
@@ -432,7 +536,7 @@ func FadeOut(fadeSeconds float64) error {
 		fadeSeconds = 0
 	}
 
-	p.engine.SetMasterVolumeSmooth(0, fadeSeconds)
+	p.engine.SetSequenceVolumeSmooth(0, fadeSeconds)
 	p.scheduleFadeTimer(time.Duration(fadeSeconds*float64(time.Second)), func() {
 		mu.Lock()
 		isStillCurrent := current == p
@@ -527,11 +631,16 @@ func newPlayback(engine Engine, seq *memory.SequenceData) *playback {
 		pcmParts: make(map[pcmcore.PartID]*runtimePCMPart, len(seq.PCMParts)),
 	}
 
-	engine.SetMasterVolume(seq.MasterVolume)
+	// Phase 9: newPlayback only ever sets the sequence-volume channel - the
+	// engine's own SetMasterVolume is persistent across Play calls and
+	// must never be reset here.
+	engine.SetSequenceVolume(seq.SequenceVolume)
 	engine.SetReverb(seq.ReverbEnabled, seq.ReverbType, seq.ReverbTimeSeconds, seq.ReverbLevel)
 
 	mu.Lock()
-	lastLoadedMasterVolume = seq.MasterVolume
+	// A new sequence's own [global] volume is the new "100%" reference -
+	// any previous SetSequenceVolumePercent session is stale now.
+	hasSequenceVolumePercentBase = false
 	mu.Unlock()
 
 	// anySolo (the MML addendum's "solo" setting) is computed once, across every FM and PCM part
@@ -1063,11 +1172,13 @@ func (p *playback) pause() {
 	p.cancelFadeTimer()
 	// Fade the whole mix down over shortTransitionFadeSeconds (Phase 7) on
 	// top of the per-note force-mute below - see shortTransitionFadeSeconds's
-	// doc comment. savedMasterVolumeTarget remembers what to glide back up
-	// to on resume(), since the caller may have changed the master volume
-	// mid-playback (see SetMasterVolume/SetMasterVolumePercent).
-	p.savedMasterVolumeTarget = p.engine.MasterVolumeTarget()
-	p.engine.SetMasterVolumeSmooth(0, shortTransitionFadeSeconds)
+	// doc comment. This fades the sequence-volume channel only (Phase 9) -
+	// the engine's own master volume is untouched by Pause/Resume.
+	// savedSequenceVolumeTarget remembers what to glide back up to on
+	// resume(), since the caller may have changed the sequence volume
+	// mid-playback (see SetSequenceVolume/SetSequenceVolumePercent).
+	p.savedSequenceVolumeTarget = p.engine.SequenceVolumeTarget()
+	p.engine.SetSequenceVolumeSmooth(0, shortTransitionFadeSeconds)
 	now := p.engine.SampleClock()
 	p.engine.CancelScheduled()
 	p.engine.DuckReverb()
@@ -1122,8 +1233,9 @@ func (p *playback) resume() {
 
 	// Glide back up from the pause's fade-to-0 (see pause's identical call)
 	// to whatever level was actually in effect before pausing, rather than
-	// snapping straight back to full volume.
-	p.engine.SetMasterVolumeSmooth(p.savedMasterVolumeTarget, shortTransitionFadeSeconds)
+	// snapping straight back to full volume. Sequence-volume channel only
+	// (Phase 9) - the engine's own master volume was never touched.
+	p.engine.SetSequenceVolumeSmooth(p.savedSequenceVolumeTarget, shortTransitionFadeSeconds)
 
 	p.scheduleMore(p.horizon(now, sampleRate))
 	if p.seq.Loop && p.loopTicks > 0 {
@@ -1149,8 +1261,8 @@ func (p *playback) stopPlayback() {
 	p.cancelFadeTimer()
 	// Fade the whole mix down over shortTransitionFadeSeconds (Phase 7) on
 	// top of the per-note force-mute below - see shortTransitionFadeSeconds's
-	// doc comment.
-	p.engine.SetMasterVolumeSmooth(0, shortTransitionFadeSeconds)
+	// doc comment. Sequence-volume channel only (Phase 9).
+	p.engine.SetSequenceVolumeSmooth(0, shortTransitionFadeSeconds)
 	now := p.engine.SampleClock()
 	p.engine.CancelScheduled()
 	p.engine.DuckReverb()
@@ -1241,10 +1353,11 @@ func (p *playback) startRefill() {
 }
 
 // scheduleAutoFadeOut arranges (for a non-looping sequence only - see
-// FadeOutPlay/FadeInOutPlay) for the master volume to glide down to 0 over
-// fadeSeconds, timed to finish right as the sequence's own written timeline
-// ends. A no-op for a looping sequence (CLAUDE.md: "loopがtrueの曲の場合は
-// フェードアウトはしない") or a non-positive fadeSeconds.
+// FadeOutPlay/FadeInOutPlay) for the sequence-volume channel (Phase 9) to
+// glide down to 0 over fadeSeconds, timed to finish right as the
+// sequence's own written timeline ends. A no-op for a looping sequence
+// (CLAUDE.md: "loopがtrueの曲の場合はフェードアウトはしない") or a
+// non-positive fadeSeconds.
 func (p *playback) scheduleAutoFadeOut(fadeSeconds float64) {
 	if p.seq.Loop || fadeSeconds <= 0 || p.loopTicks <= 0 {
 		return
@@ -1257,7 +1370,7 @@ func (p *playback) scheduleAutoFadeOut(fadeSeconds float64) {
 	delay := totalSeconds - fadeSeconds
 	p.scheduleFadeTimer(time.Duration(delay*float64(time.Second)), func() {
 		if p.isPlaying() {
-			p.engine.SetMasterVolumeSmooth(0, fadeSeconds)
+			p.engine.SetSequenceVolumeSmooth(0, fadeSeconds)
 		}
 	})
 }

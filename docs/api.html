@@ -163,13 +163,26 @@
 異なり明示的にいつでも呼び出せます）。</p></div>
 
 <div class="method"><h3>player.SetMasterVolume(engine Engine, volume float64) </h3><span class="badge">音量</span>
-<p><code>[global]</code>のvolumeと同じ0-127スケールの実値でマスターボリュームを上書きします。曲の
-再生中に呼んだ場合は約0.3秒かけて滑らかに変化し、再生中でなければ即座に反映されます。</p></div>
+<p>エンジン自体が持つ永続的なマスターボリューム（0-127スケール、デフォルト100）を実値で上書きします。
+<code>[global]</code>のvolume（後述の<code>SetSequenceVolume</code>が操作する、曲固有の相対ボリューム）
+とは別の値で、どのシーケンスを再生しても値が保持されます。曲の再生中に呼んだ場合は約0.3秒かけて滑らか
+に変化し、再生中でなければ即座に反映されます。</p></div>
 
-<div class="method"><h3>player.SetMasterVolumePercent(engine Engine, percent float64)</h3><span class="badge">音量</span>
-<p>直近に読み込んだシーケンスの<code>[global]</code>volume値を100%として、パーセント指定でマスタ
-ーボリュームを設定します（50なら半分の音量）。再生中の滑らかな変化挙動は<code>SetMasterVolume</code>
-と同じです。</p></div>
+<div class="method"><h3>player.SetMasterVolumePercent(engine Engine, percent float64) / RestoreMasterVolumePercent(engine Engine)</h3><span class="badge">音量</span>
+<p><code>SetMasterVolumePercent</code>を最初に呼んだ瞬間のマスターボリューム実値を100%の基準として
+スナップショットし、以後の呼び出しはそのスナップショットを基準にパーセント計算します（呼び出しを重ねて
+も値が複利的に変化しません）。<code>RestoreMasterVolumePercent</code>（引数なし）はそのスナップショット
+値まで滑らかに戻し、セッションを終了します。<code>SetMasterVolumePercent</code>を一度も呼んでいない
+状態で呼んでも何もしません。<code>SetMasterVolume</code>を呼ぶとスナップショットはクリアされます。</p></div>
+
+<div class="method"><h3>player.SetSequenceVolume(engine Engine, volume float64)</h3><span class="badge">音量 / Phase 9</span>
+<p>現在読み込まれているシーケンスの<code>[global]</code>volume（曲固有の相対ボリューム）を実値で
+上書きします。<code>Play</code>を呼ぶたびにそのシーケンス自身の<code>[global]</code>volume値へ
+リセットされます。最終的な出力音量は<code>SetMasterVolume</code>の値とこの値を掛け合わせたものです。</p></div>
+
+<div class="method"><h3>player.SetSequenceVolumePercent(engine Engine, percent float64) / RestoreSequenceVolumePercent(engine Engine)</h3><span class="badge">音量 / Phase 9</span>
+<p><code>SetMasterVolumePercent</code>/<code>RestoreMasterVolumePercent</code>と同じスナップショット方式
+の仕組みを、曲固有の相対ボリューム側に適用したものです。</p></div>
 
 <div class="method"><h3>player.Pause() error</h3><span class="badge">再生制御</span>
 <p>再生中のシーケンスをその場で一時停止します（短いフェードアウトで途切れを防止）。何も再生して
@@ -221,16 +234,44 @@
 <div class="method"><h3>(*Engine) SetPCMPart(id pcmcore.PartID, voice pcmcore.VoiceID, volume, pan float64) error</h3><span class="badge">PCMパート設定</span>
 <p>PCM発音パート（'A'〜'P'）に音色・音量・パンを設定します。</p></div>
 
-<div class="method"><h3>(*Engine) SetMasterVolume(volume float64) / SetMasterVolumeSmooth(target, rampSeconds float64)</h3><span class="badge">音量</span>
-<p>エンジン全体のマスターボリューム（0.0-1.0）を即時または滑らかに設定します。<code>player</code>
-パッケージの音量APIはこれらのラッパーです。</p></div>
+<div class="method"><h3>(*Engine) SetMasterVolume(volume float64) / SetMasterVolumeSmooth(target, rampSeconds float64) / MasterVolumeTarget() float64</h3><span class="badge">音量</span>
+<p>エンジン自体が持つ永続的なマスターボリューム（0.0-1.0、デフォルト100/127）を即時または滑らかに
+設定・取得します。<code>player</code>パッケージの<code>SetMasterVolume</code>系APIはこれらの
+ラッパーです。</p></div>
 
-<div class="method"><h3>(*Engine) SetReverb(enabled bool, kind string, timeSeconds, level float64) / SetPartReverbSend(id PartID, send float64)</h3><span class="badge">リバーブ</span>
+<div class="method"><h3>(*Engine) SetSequenceVolume(volume float64) / SetSequenceVolumeSmooth(target, rampSeconds float64) / SequenceVolumeTarget() float64</h3><span class="badge">音量 / Phase 9</span>
+<p>現在再生中のシーケンスの相対ボリューム（0.0-1.0）を即時または滑らかに設定・取得します。最終的な
+出力音量は<code>SetMasterVolume</code>の値とこの値の積です。<code>player</code>パッケージの
+<code>Play</code>/<code>Pause</code>/<code>Resume</code>/<code>Stop</code>/各種Fadeメソッドは
+このチャンネルだけを操作し、エンジン自体のマスターボリュームには触れません。</p></div>
+
+<div class="method"><h3>(*Engine) SetReverb(enabled bool, kind string, timeSeconds, level float64) / SetPartReverbSend(id PartID, send float64) / ReverbInfo() (enabled bool, kind string, timeSeconds, level float64)</h3><span class="badge">リバーブ</span>
 <p>マスターリバーブの有効化・種類（<code>"simple"</code>=Schroeder型 / <code>"normal"</code>=FDN型）
-・リバーブタイム・レベルを設定し、パート単位のセンドレベルを設定します。</p></div>
+・リバーブタイム・レベルを設定し、パート単位のセンドレベルを設定します。<code>ReverbInfo</code>は
+直近の<code>SetReverb</code>呼び出し内容をそのまま読み戻します（ON/OFF切り替え不要の単純なgetterです）。</p></div>
+
+<div class="method"><h3>(*Engine) SetInspectionEnabled(enabled bool) / InspectionEnabled() bool</h3><span class="badge">外部ツール連携 / Phase 9</span>
+<p>下記<code>PartSnapshots</code>/<code>PCMPartSnapshots</code>/<code>GetVoice</code>/
+<code>GetPCMVoice</code>のON/OFFを切り替えます。デフォルトはOFFで、通常のゲーム組み込み時には
+一切コストがかかりません。ピアノロール表示やFM/PCM音色のライブ編集GUIなど、外部ツールをこの
+Engineに相乗りさせて作る際に有効化します。</p></div>
+
+<div class="method"><h3>(*Engine) PartSnapshots() ([]PartSnapshot, bool) / PCMPartSnapshots() ([]pcmcore.PartSnapshot, bool)</h3><span class="badge">外部ツール連携 / Phase 9</span>
+<p><code>SetInspectionEnabled(true)</code>の間だけ、各パートの現在の音色ID・音量・パン・リバーブ
+センド・発音中ノート（ノート番号・ベロシティ・リリース中かどうか）を読み取れます。内部でキャプチャの
+間引きは行わないため、ポーリング頻度はCPU負荷を考慮して呼び出し側で調整してください。無効時は
+<code>ok=false</code>を返します。</p></div>
+
+<div class="method"><h3>(*Engine) GetVoice(id VoiceID) (Voice, bool) / GetPCMVoice(id pcmcore.VoiceID) (pcmcore.Voice, bool)</h3><span class="badge">外部ツール連携 / Phase 9</span>
+<p><code>SetInspectionEnabled(true)</code>の間だけ、<code>RegisterVoice</code>/<code>RegisterPCMVoice</code>
+で登録済みの音色パラメータを読み戻せます。音色を書き換える場合は引き続き<code>RegisterVoice</code>/
+<code>RegisterPCMVoice</code>を使ってください（変更は次の発音から反映され、鳴っている音には影響
+しません）。</p></div>
 
 <div class="method"><h3>(*Engine) Close() error</h3><span class="badge">終了処理</span>
-<p>音声出力デバイスを閉じます（<code>NewEngine</code>で開いた場合）。</p></div>
+<p>音声出力デバイスを閉じます（<code>NewEngine</code>で開いた場合）。<code>NewEngineWithoutOutput</code>
+で生成した場合もデバイスはありませんが、内部のバックグラウンド先行レンダリングgoroutineを停止する
+ために引き続き呼び出してください。</p></div>
 
 <p class="note">上記はアプリケーションから直接呼ぶことを想定した主要メソッドの抜粋です。
 <code>Schedule*</code>系メソッド（<code>ScheduleNoteOn</code>等、サンプル単位で発音タイミングを予約

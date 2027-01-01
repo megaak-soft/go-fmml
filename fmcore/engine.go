@@ -63,23 +63,17 @@ type Engine struct {
 	sampleClock int64
 	nextNoteID  uint64
 
-	// masterVolume scales the final FM+PCM mix (after per-part volume/pan,
-	// before the output soft-clip), in [0,1]. Defaults to 1 (full volume).
-	// This is the instantaneous, possibly-mid-glide value actually applied
-	// each sample (see advanceMasterVolume); masterVolumeTarget is the
-	// authoritative value it's headed toward.
-	masterVolume       float64
-	masterVolumeTarget float64
-
-	// volumeRamp* implement Phase 7's smooth master-volume changes/fades
-	// (SetMasterVolumeSmooth): when active, masterVolume glides linearly
-	// from volumeRampFrom to masterVolumeTarget as the sample clock moves
-	// from volumeRampFromSample to volumeRampToSample - see
-	// advanceMasterVolume, called once per sample from render.
-	volumeRampActive     bool
-	volumeRampFrom       float64
-	volumeRampFromSample int64
-	volumeRampToSample   int64
+	// masterRamp is the engine-wide, persistent master volume (Phase 9):
+	// survives across Play calls, independent of whatever sequence is
+	// loaded - go-fmml/player's Play/Pause/Resume/Stop/Fade* methods never
+	// touch it. sequenceRamp is the currently loaded sequence's own
+	// relative volume (its [global] volume), reset to that value each time
+	// a new sequence starts playing (see go-fmml/player's newPlayback) and
+	// what those Play/Pause/Resume/Stop/Fade* methods glide instead. render
+	// multiplies both together each sample (see render's final mix) - see
+	// volumeRamp's doc comment for the glide mechanics both share.
+	masterRamp   volumeRamp
+	sequenceRamp volumeRamp
 
 	// reverb is the master reverb send/return effect (Phase 4): every FM
 	// part's/PCM part's/PCM oneShot note's own reverb send (see part.go's
@@ -91,6 +85,15 @@ type Engine struct {
 	// CLAUDE.md's Phase 4 spec means by "1個だけ" master reverb.
 	reverb      *reverb.Processor
 	reverbLevel float64 // [0,1]; see SetReverb
+
+	// reverbEnabled/reverbKind/reverbTimeSeconds mirror SetReverb's own
+	// arguments verbatim (Phase 9), purely so ReverbInfo can report back
+	// what SetReverb was last called with - e.reverb/reverbLevel above
+	// already drive the actual effect; these add nothing to render's own
+	// per-sample work.
+	reverbEnabled     bool
+	reverbKind        string
+	reverbTimeSeconds float64
 
 	scheduled    []scheduledAction
 	nextSchedSeq uint64
@@ -118,6 +121,12 @@ type Engine struct {
 	ring       []byte
 	renderStop chan struct{}
 	renderDone chan struct{}
+
+	// inspectionEnabled gates Phase 9's external-tool introspection API
+	// (PartSnapshots/PCMPartSnapshots/GetVoice/GetPCMVoice, see inspect.go)
+	// - off by default, so a normal game embedding that never calls
+	// SetInspectionEnabled pays nothing extra for it.
+	inspectionEnabled bool
 }
 
 // NewEngine initializes the FM core and starts asynchronous audio output by
@@ -206,15 +215,21 @@ func NewEngineWithoutOutput(sampleRate int) *Engine {
 		sampleRate = 44100
 	}
 	return &Engine{
-		sampleRate:         sampleRate,
-		voices:             make(map[VoiceID]Voice),
-		parts:              make(map[PartID]*part),
-		pcm:                pcmcore.NewEngine(sampleRate),
-		masterVolume:       1,
-		masterVolumeTarget: 1,
-		reverb:             reverb.New(sampleRate),
+		sampleRate:   sampleRate,
+		voices:       make(map[VoiceID]Voice),
+		parts:        make(map[PartID]*part),
+		pcm:          pcmcore.NewEngine(sampleRate),
+		masterRamp:   newVolumeRamp(defaultMasterVolume),
+		sequenceRamp: newVolumeRamp(1),
+		reverb:       reverb.New(sampleRate),
 	}
 }
+
+// defaultMasterVolume is the engine-wide master volume (see SetMasterVolume)
+// a freshly-created Engine starts at, before anything calls SetMasterVolume
+// itself: CLAUDE.md's Phase 9 default of 100 on the [global]-volume-style
+// 0-127 scale.
+const defaultMasterVolume = 100.0 / 127.0
 
 // Read implements io.Reader, filling buf with interleaved stereo
 // float32LE samples - see NewEngineWithoutOutput for feeding this into an
@@ -370,68 +385,71 @@ func (e *Engine) SetPart(id PartID, voice VoiceID, volume, pan float64) error {
 	return nil
 }
 
-// SetMasterVolume sets the engine's overall output volume in [0,1],
-// applied to the combined FM+PCM mix on top of each part's own volume.
-// Defaults to 1 (full volume) until called.
+// SetMasterVolume sets the engine's own persistent master volume in [0,1]
+// (Phase 9): multiplied together with SetSequenceVolume's value (see
+// render's final mix), on top of each part's own volume. Survives across
+// Play calls - unlike SetSequenceVolume, go-fmml/player's Play/Pause/
+// Resume/Stop/Fade* methods never touch this. Defaults to
+// defaultMasterVolume (CLAUDE.md's Phase 9 default of 100/127) until
+// called.
 func (e *Engine) SetMasterVolume(volume float64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	v := clamp01(volume)
-	e.masterVolume = v
-	e.masterVolumeTarget = v
-	e.volumeRampActive = false
+	e.masterRamp.set(clamp01(volume))
 }
 
 // SetMasterVolumeSmooth is SetMasterVolume, but glides there linearly over
-// rampSeconds (Phase 7's master-volume-change/fade methods, see
-// go-fmml/player) instead of jumping instantly, starting from whatever
-// the output volume actually is right now - including mid-glide - so
+// rampSeconds instead of jumping instantly, starting from whatever the
+// output volume actually is right now - including mid-glide - so
 // back-to-back calls never produce a discontinuity. rampSeconds <= 0
 // behaves exactly like SetMasterVolume.
 func (e *Engine) SetMasterVolumeSmooth(target float64, rampSeconds float64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	target = clamp01(target)
-	e.masterVolumeTarget = target
-	if rampSeconds <= 0 {
-		e.masterVolume = target
-		e.volumeRampActive = false
-		return
-	}
-	e.volumeRampFrom = e.masterVolume
-	e.volumeRampFromSample = e.sampleClock
-	e.volumeRampToSample = e.sampleClock + int64(rampSeconds*float64(e.sampleRate))
-	e.volumeRampActive = e.volumeRampToSample > e.volumeRampFromSample
-	if !e.volumeRampActive {
-		e.masterVolume = target
-	}
+	e.masterRamp.setSmooth(clamp01(target), rampSeconds, e.sampleClock, e.sampleRate)
 }
 
 // MasterVolumeTarget reports the master volume SetMasterVolume/
 // SetMasterVolumeSmooth last requested, in [0,1] - the value a smooth ramp
 // is headed toward (or has already reached), regardless of the
-// instantaneous mid-glide output. Used by go-fmml/player's Pause/Resume
-// to know what level to glide back up to.
+// instantaneous mid-glide output.
 func (e *Engine) MasterVolumeTarget() float64 {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.masterVolumeTarget
+	return e.masterRamp.target
 }
 
-// advanceMasterVolume steps masterVolume one sample along its active ramp
-// (if any), called once per sample from render before that sample is
-// mixed. Must be called with e.mu held.
-func (e *Engine) advanceMasterVolume() {
-	if !e.volumeRampActive {
-		return
-	}
-	if e.sampleClock >= e.volumeRampToSample {
-		e.masterVolume = e.masterVolumeTarget
-		e.volumeRampActive = false
-		return
-	}
-	t := float64(e.sampleClock-e.volumeRampFromSample) / float64(e.volumeRampToSample-e.volumeRampFromSample)
-	e.masterVolume = e.volumeRampFrom + (e.masterVolumeTarget-e.volumeRampFrom)*t
+// SetSequenceVolume sets the currently loaded sequence's own relative
+// volume in [0,1] (Phase 9's [global] volume semantics - see
+// SetMasterVolume's doc comment for how the two combine). go-fmml/player
+// resets this to the sequence's own written [global] volume on every Play,
+// and uses SetSequenceVolumeSmooth internally for Pause/Resume/Stop/the
+// Fade* methods; call this/go-fmml/player's SetSequenceVolumePercent
+// directly only to override that from outside normal playback control.
+func (e *Engine) SetSequenceVolume(volume float64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.sequenceRamp.set(clamp01(volume))
+}
+
+// SetSequenceVolumeSmooth is SetSequenceVolume, but glides there linearly
+// over rampSeconds instead of jumping instantly - see
+// SetMasterVolumeSmooth's doc comment; the same mechanics, applied to the
+// sequence-volume channel instead.
+func (e *Engine) SetSequenceVolumeSmooth(target float64, rampSeconds float64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.sequenceRamp.setSmooth(clamp01(target), rampSeconds, e.sampleClock, e.sampleRate)
+}
+
+// SequenceVolumeTarget reports the sequence volume SetSequenceVolume/
+// SetSequenceVolumeSmooth last requested, in [0,1] - see
+// MasterVolumeTarget's doc comment; used by go-fmml/player's Pause/Resume
+// to know what level to glide back up to.
+func (e *Engine) SequenceVolumeTarget() float64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.sequenceRamp.target
 }
 
 // SetReverb configures the master reverb send/return effect (Phase 4) from
@@ -446,12 +464,27 @@ func (e *Engine) SetReverb(enabled bool, kind string, timeSeconds, level float64
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.reverbLevel = clamp01(level)
+	e.reverbEnabled = enabled
+	e.reverbKind = kind
+	e.reverbTimeSeconds = timeSeconds
 	if !enabled || timeSeconds <= reverb.MinDecaySeconds {
 		e.reverb.Disable()
 		return
 	}
 	k, _ := reverb.ParseKind(kind)
 	e.reverb.Configure(k, timeSeconds)
+}
+
+// ReverbInfo reports the arguments SetReverb was last called with
+// (Phase 9's external-tool telemetry API) - enabled/kind/timeSeconds
+// verbatim, level normalized to [0,1]. Zero-valued until SetReverb is
+// ever called. Unlike PartSnapshots/GetVoice, this isn't gated by
+// SetInspectionEnabled: it's a single cheap scalar read, not a per-note/
+// per-part capture, so there's no meaningful cost to avoid.
+func (e *Engine) ReverbInfo() (enabled bool, kind string, timeSeconds, level float64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.reverbEnabled, e.reverbKind, e.reverbTimeSeconds, e.reverbLevel
 }
 
 // DuckReverb starts a short fade of the master reverb's wet output to
@@ -585,12 +618,14 @@ func (e *Engine) render(buf []byte) (int, error) {
 	frames := len(buf) / bytesPerFrame
 	for f := 0; f < frames; f++ {
 		e.runDueScheduled()
-		e.advanceMasterVolume()
+		e.masterRamp.advance(e.sampleClock)
+		e.sequenceRamp.advance(e.sampleClock)
+		volume := e.masterRamp.current * e.sequenceRamp.current
 		fmLeft, fmRight, fmSendL, fmSendR := e.mixSample()
 		pcmLeft, pcmRight, pcmSendL, pcmSendR := e.pcm.Advance(e.sampleClock)
 		wetL, wetR := e.reverb.Process(float32(fmSendL+pcmSendL), float32(fmSendR+pcmSendR))
-		left := math.Tanh((fmLeft + pcmLeft + float64(wetL)*e.reverbLevel) * e.masterVolume)
-		right := math.Tanh((fmRight + pcmRight + float64(wetR)*e.reverbLevel) * e.masterVolume)
+		left := math.Tanh((fmLeft + pcmLeft + float64(wetL)*e.reverbLevel) * volume)
+		right := math.Tanh((fmRight + pcmRight + float64(wetR)*e.reverbLevel) * volume)
 		binary.LittleEndian.PutUint32(buf[f*bytesPerFrame:], math.Float32bits(float32(left)))
 		binary.LittleEndian.PutUint32(buf[f*bytesPerFrame+4:], math.Float32bits(float32(right)))
 		e.sampleClock++

@@ -93,8 +93,9 @@ from go-fmml's core (the FM/PCM synthesis engine and MML playback). It reads a S
 </p>
 <p>
 Treat the output as a <b>starting draft</b>, not a finished song. Anything an SMF file has no way of
-expressing - voice IDs, mute, reverb sends, loop settings, a conductor part, and so on - is filled
-in with fixed default values, so the expected workflow is to hand-edit the resulting
+expressing, or that isn't converted - voice IDs, mute, reverb sends, loop settings, a conductor
+part's tempo automation/jump point, and so on - is filled in with fixed default values, so the
+expected workflow is to hand-edit the resulting
 <code>.mml</code> afterward, referring to the <a href="mmlformat.html">MML File Structure</a> and
 <a href="mmlcommands.html">MML Command Reference</a> pages, and pair it with voice files you author
 separately.
@@ -176,6 +177,16 @@ any double-quote characters stripped. Defaults to <code>untitled</code> if none 
 <tr><td><code>reverbLevel</code></td><td>Always <code>100</code> (fixed default).</td></tr>
 </table>
 
+<h3>Conductor part (time signature)</h3>
+<p>
+If the source SMF file contains a time-signature meta event (0xFF 0x58), the generated
+<code>.mml</code> automatically gets a <code>[conductor]</code>/<code>[conductorPart]</code>/
+<code>[conductorPartEnd]</code> block, with each time-signature change written as an
+<code>N/D</code> command (e.g. <code>4/4</code>) - Phase 9. With no such meta event, this block is
+omitted entirely. Tempo automation and a loop jump point are never converted from the SMF (see the
+caveats below).
+</p>
+
 <h3>Part assignment</h3>
 <ul>
   <li>Following SMF track order, tracks are numbered per their tag: <b>FM voice parts get 1, 2,
@@ -229,9 +240,10 @@ any double-quote characters stripped. Defaults to <code>untitled</code> if none 
 
 <h2 id="caveats">Caveats</h2>
 <div class="warn">
-<b>The output is a draft, not a finished product.</b> Anything an SMF has no way to express - voice
-IDs, mute, solo, transpose, reverb send, a conductor part, loop settings - is written with fixed
-default values, never actually converted. Turning it into a real song requires hand-editing the
+<b>The output is a draft, not a finished product.</b> Anything an SMF has no way to express, or that
+this tool doesn't convert - voice IDs, mute, solo, transpose, reverb send, tempo automation/a loop
+jump point (the parts of a conductor part other than its time signature), loop settings - is written
+with fixed default values, never actually converted. Turning it into a real song requires hand-editing the
 resulting <code>.mml</code> against the <a href="mmlformat.html">MML File Structure</a> page, and
 pairing it with voice files you author using the
 <a href="fmvoice.html">FM Voice Parameters</a> / <a href="pcmvoice.html">PCM Voice Parameters</a>

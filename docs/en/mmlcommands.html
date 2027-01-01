@@ -93,11 +93,15 @@ point ignored).</td></tr>
 number is the note length (2 = half note), <code>.</code> adds a dot, 6/12/24 for triplets.</td></tr>
 <tr><td><code>J</code></td><td><code>J</code></td><td>A loop jump point (only one is honored per
 song).</td></tr>
+<tr><td><code>N/D</code></td><td><code>4/4</code></td><td>Time signature (Phase 9). Purely
+informational metadata never used by playback itself - meant for an external tool parsing/displaying
+the MML. The <code>smf2gofmml</code> conversion tool emits this automatically when the source SMF
+file contains time signature meta events.</td></tr>
 </table>
 <pre><code>[conductor]
 [conductorPart]
   R1 R1 J
-  T120 R4 T115 R4 T110 R4
+  T120 4/4 R4 T115 R4 T110 R4
   T80
 [conductorPartEnd]</code></pre>
 <p>See the <a href="mmlformat.html#conductor">MML File Structure</a> page for the full placement

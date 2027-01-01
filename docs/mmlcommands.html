@@ -91,11 +91,15 @@
 <tr><td><code>R</code></td><td><code>R1</code> <code>R4.</code></td><td>休符（経過時間）。数字は
 音符長（2=2分音符）、<code>.</code>で付点、3連符は6/12/24。</td></tr>
 <tr><td><code>J</code></td><td><code>J</code></td><td>ループ時のジャンプポイント（1曲1個のみ有効）。</td></tr>
+<tr><td><code>N/D</code></td><td><code>4/4</code> <code>3/4</code></td><td>拍子記号（Phase 9）。
+当サウンドエンジン自体は再生に使用しない純粋なメタ情報で、外部ツールがMMLを解析・表示する際に
+利用することを想定しています。<code>smf2gofmml</code>変換ツールは元のSMFファイルに拍子情報が
+含まれていれば自動でこのコマンドを出力します。</td></tr>
 </table>
 <pre><code>[conductor]
 [conductorPart]
   R1 R1 J
-  T120 R4 T115 R4 T110 R4
+  T120 4/4 R4 T115 R4 T110 R4
   T80
 [conductorPartEnd]</code></pre>
 <p>詳しい設置ルールは<a href="mmlformat.html#conductor">MMLファイル構成仕様</a>を参照。</p>

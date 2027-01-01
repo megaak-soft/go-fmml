@@ -59,8 +59,8 @@ func TestParseMML(t *testing.T) {
 	if seq.SequenceID != "SampleMML" || seq.Tempo != 120 || seq.Loop != false {
 		t.Fatalf("unexpected sequence metadata: %+v", seq)
 	}
-	if want := 64.0 / 127; seq.MasterVolume != want {
-		t.Fatalf("expected [global] volume:64 to normalize to %v, got %v", want, seq.MasterVolume)
+	if want := 64.0 / 127; seq.SequenceVolume != want {
+		t.Fatalf("expected [global] volume:64 to normalize to %v, got %v", want, seq.SequenceVolume)
 	}
 	if len(seq.Parts) != 2 {
 		t.Fatalf("expected 2 parts, got %d", len(seq.Parts))
@@ -706,7 +706,7 @@ func mustParsePartCommandsNoWarnings(t *testing.T, mml string) ([]memory.SeqEven
 	return events, warnings
 }
 
-func TestParseMMLMasterVolumeDefaultsToFullWhenOmitted(t *testing.T) {
+func TestParseMMLSequenceVolumeDefaultsToFullWhenOmitted(t *testing.T) {
 	const mml = `[GoFMML File]
 [global]
   tempo: 120
@@ -726,8 +726,8 @@ C4
 	if err != nil {
 		t.Fatalf("ParseMML failed: %v", err)
 	}
-	if seq.MasterVolume != 1 {
-		t.Fatalf("expected an omitted [global] volume to default to full volume (1.0), got %v", seq.MasterVolume)
+	if seq.SequenceVolume != 1 {
+		t.Fatalf("expected an omitted [global] volume to default to full volume (1.0), got %v", seq.SequenceVolume)
 	}
 }
 
@@ -768,8 +768,8 @@ C1 { X }
 	if err != nil {
 		t.Fatalf("ParseMML failed: %v", err)
 	}
-	if seq.MasterVolume != 0 {
-		t.Fatalf("expected explicit [global] volume:0 to mean silence (0.0), got %v", seq.MasterVolume)
+	if seq.SequenceVolume != 0 {
+		t.Fatalf("expected explicit [global] volume:0 to mean silence (0.0), got %v", seq.SequenceVolume)
 	}
 	if v := seq.Parts[1].Volume; v != 0 {
 		t.Fatalf("expected explicit [partSetting] volume:0 to mean silence (0.0), got %v", v)

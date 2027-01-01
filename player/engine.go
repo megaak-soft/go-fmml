@@ -30,13 +30,24 @@ import (
 type Engine interface {
 	RegisterVoice(id fmcore.VoiceID, voice fmcore.Voice)
 	SetPart(id fmcore.PartID, voice fmcore.VoiceID, volume, pan float64) error
+	// SetMasterVolume/SetMasterVolumeSmooth/MasterVolumeTarget back the
+	// engine's own persistent master volume (go-fmml/player's
+	// SetMasterVolume/SetMasterVolumePercent/RestoreMasterVolumePercent) -
+	// Phase 9 split what was a single master-volume channel (Phase 7) into
+	// this one, which Play/Pause/Resume/Stop/Fade* never touch, and
+	// SetSequenceVolume* below, which they do.
 	SetMasterVolume(volume float64)
-	// SetMasterVolumeSmooth/MasterVolumeTarget back Phase 7's master-volume
-	// fade methods (see go-fmml/player's SetMasterVolume/
-	// SetMasterVolumePercent/FadeInPlay/FadeOutPlay/FadeOut and the short
-	// fades Play/Pause/Resume/Stop apply on their own transitions).
 	SetMasterVolumeSmooth(target float64, rampSeconds float64)
 	MasterVolumeTarget() float64
+	// SetSequenceVolume/SetSequenceVolumeSmooth/SequenceVolumeTarget back
+	// the currently loaded sequence's own relative volume (go-fmml/player's
+	// SetSequenceVolume/SetSequenceVolumePercent/
+	// RestoreSequenceVolumePercent, and the fades Play/Pause/Resume/Stop/
+	// FadeInPlay/FadeOutPlay/FadeInOutPlay/FadeOut apply on their own
+	// transitions).
+	SetSequenceVolume(volume float64)
+	SetSequenceVolumeSmooth(target float64, rampSeconds float64)
+	SequenceVolumeTarget() float64
 	SetPartReverbSend(id fmcore.PartID, send float64)
 
 	SampleClock() int64

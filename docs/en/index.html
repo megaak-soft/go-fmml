@@ -122,13 +122,17 @@ embedding into games. See the <a href="license.html">License page</a> for detail
   <div class="card"><b>Master reverb</b><p>A stereo reverb selectable between a Schroeder type
   (lightweight) and an FDN type (higher quality), with per-part and per-oneShot-note send levels.</p></div>
   <div class="card"><b>MML expressiveness</b><p>Portamento, pitch-bend up/down, part mute/solo,
-  transpose, and a conductor part (tempo changes, loop jump points).</p></div>
-  <div class="card"><b>Playback control</b><p>Play/Pause/Resume/Stop/Rewind/SkipPlay, master volume
-  (instant or smooth), fade-in/fade-out/fade-in-and-out playback.</p></div>
+  transpose, and a conductor part (tempo changes, loop jump points, time signature).</p></div>
+  <div class="card"><b>Playback control</b><p>Play/Pause/Resume/Stop/Rewind/SkipPlay, two independent
+  volume channels - the engine's own persistent master volume and each sequence's own relative
+  volume (both instant/smooth/percentage-based), fade-in/fade-out/fade-in-and-out playback.</p></div>
   <div class="card"><b>Flexible input</b><p>File-based loading (absolute path or <code>embed.FS</code>),
   plus passing MML/FM voice/PCM voice data directly as Go string literals.</p></div>
   <div class="card"><b>SMF conversion tool</b><p>The bundled <code>Smf2GoFMML</code> tool reads a
   Standard MIDI File (Format 1) and converts it to go-fmml's MML format.</p></div>
+  <div class="card"><b>External tooling</b><p>An off-by-default toggle enables reading back live
+  part/note state and reading/live-editing FM/PCM voice parameters - for building your own GUI tool
+  (piano roll, voice editor) as a Go library on top of a running Engine.</p></div>
 </div>
 
 <h2>Requirements</h2>

@@ -116,8 +116,10 @@ passed to <code>player.Play</code> and similar.</td></tr>
 <tr><td><code>loop</code></td><td>true / false</td><td>Whether reaching the song's end loops back to
 the start (or the <code>startOffset</code> position / a jump point). The longest of all parts is
 treated as the song's own end.</td></tr>
-<tr><td><code>volume</code></td><td>0-127</td><td>The engine-wide master volume. Full volume if
-omitted.</td></tr>
+<tr><td><code>volume</code></td><td>0-127</td><td>This sequence's own relative volume (Phase 9 redefined
+this - it's no longer the engine-wide master volume). Full volume if omitted. The final output level
+is this value multiplied by the separate engine-wide master volume set via
+<code>player.SetMasterVolume</code> etc.</td></tr>
 <tr><td><code>startOffset</code></td><td>number of whole notes (integer)</td><td>Playback start
 offset. E.g. <code>1</code> skips one whole note's worth of time on every part before playback
 begins (non-note commands within the skipped span are still processed internally). Omitted or
@@ -142,7 +144,7 @@ most one per song; it doesn't need to be present at all.</p>
 <pre><code>[conductor]
 [conductorPart]
   R1 R1 J
-  T120 R4 T115 R4 T110 R4
+  T120 4/4 R4 T115 R4 T110 R4
   T80
 [conductorPartEnd]</code></pre>
 <table>
@@ -156,6 +158,9 @@ note, <code>.</code> for a dot, 6/12/24 for triplets.</td></tr>
 reaching the song's end loops back to this jump point rather than to the start (or
 <code>startOffset</code>) - useful for a one-time intro followed by a repeating section. At most one
 is honored per song (any additional ones are ignored).</td></tr>
+<tr><td><code>N/D</code></td><td>Time signature (Phase 9, e.g. <code>4/4</code>). Purely
+informational metadata never read by playback itself - meant for an external tool to parse/display.
+Readable as <code>memory.SequenceData.TimeSignatureMap</code>.</td></tr>
 </table>
 
 <h2 id="partsetting">[partSetting] — FM voice part initial setup</h2>

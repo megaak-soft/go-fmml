@@ -115,8 +115,9 @@
 <tr><td><code>loop</code></td><td>true / false</td><td>曲末尾に達した際に先頭（または
 <code>startOffset</code>位置／ジャンプポイント）へ戻ってループ再生するか。各パートのうち最も長い
 部分が曲の末尾として扱われます。</td></tr>
-<tr><td><code>volume</code></td><td>0〜127</td><td>エンジン全体のマスターボリューム。省略時はフル
-音量。</td></tr>
+<tr><td><code>volume</code></td><td>0〜127</td><td>このシーケンス固有の相対ボリューム（Phase 9で
+意味変更：エンジン全体のマスターボリュームとは別概念）。省略時はフル音量。最終的な出力音量は、
+別途<code>player.SetMasterVolume</code>等で設定するエンジン側マスターボリュームとの積になります。</td></tr>
 <tr><td><code>startOffset</code></td><td>全音符個数（整数）</td><td>再生開始オフセット。例えば
 <code>1</code>なら各パートの全音符1個分の時間をスキップしてから再生開始します（ノート以外のコマンド
 はスキップ区間内でも内部的に処理されます）。未設定・無効値は無視されます。<code>loop:true</code>で
@@ -139,7 +140,7 @@
 <pre><code>[conductor]
 [conductorPart]
   R1 R1 J
-  T120 R4 T115 R4 T110 R4
+  T120 4/4 R4 T115 R4 T110 R4
   T80
 [conductorPartEnd]</code></pre>
 <table>
@@ -153,6 +154,9 @@
 曲末尾に達すると先頭（または<code>startOffset</code>位置）からではなく、このジャンプポイントの位置
 からループします（イントロ1回＋ループ部分、という構成に使えます）。1曲に1個のみ有効（複数記載時は
 2個目以降を無視）。</td></tr>
+<tr><td><code>N/D</code></td><td>拍子記号（Phase 9、例 <code>4/4</code>）。再生には使用されない
+純粋なメタ情報で、外部ツールでの解析・表示用です。<code>memory.SequenceData.TimeSignatureMap</code>
+として読み取れます。</td></tr>
 </table>
 
 <h2 id="partsetting">[partSetting] — FM音色パート初期設定</h2>

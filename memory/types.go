@@ -107,12 +107,20 @@ type PartSequence struct {
 // SequenceData is one fully parsed MML sequence, ready for go-fmml/player
 // to play back.
 type SequenceData struct {
-	SequenceID   string
-	Tempo        float64
-	Loop         bool
-	MasterVolume float64 // [0,1], for fmcore.Engine.SetMasterVolume; see [global]'s volume (0-127)
-	Parts        map[fmcore.PartID]*PartSequence
-	PCMParts     map[pcmcore.PartID]*PCMPartSequence
+	SequenceID string
+	Tempo      float64
+	Loop       bool
+	// SequenceVolume is this sequence's own relative volume (CLAUDE.md's
+	// Phase 9 semantics for [global]'s volume, 0-127 normalized to [0,1]):
+	// for fmcore.Engine.SetSequenceVolume, multiplied together with the
+	// engine's own persistent SetMasterVolume rather than overriding it
+	// (Phase 7 through Phase 8 used this same field, then named
+	// MasterVolume, to mean the engine's master volume directly - Phase 9
+	// split that into two independent channels, see go-fmml/player's
+	// newPlayback).
+	SequenceVolume float64
+	Parts          map[fmcore.PartID]*PartSequence
+	PCMParts       map[pcmcore.PartID]*PCMPartSequence
 
 	// Reverb mirrors [global]'s reverb/reverbType/reverbTime/reverbLevel
 	// (Phase 4). ReverbEnabled is already resolved to account for the
@@ -154,6 +162,13 @@ type SequenceData struct {
 	// StartOffsetTicks's own loop-restart behavior when both are set.
 	JumpPointTick int
 	HasJumpPoint  bool
+
+	// TimeSignatureMap is Phase 9's [conductor] "N/D" time-signature
+	// automation (e.g. "4/4", "3/4") - see common.TimeSignaturePoint's doc
+	// comment: purely informational, go-fmml/player never reads this
+	// itself. Empty means the [conductor] part had no time-signature
+	// commands.
+	TimeSignatureMap []common.TimeSignaturePoint
 }
 
 // PCMEventKind distinguishes the kinds of timed events a PCM part's

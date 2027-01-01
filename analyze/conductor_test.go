@@ -14,7 +14,7 @@ func TestParseConductorCommandsTempoAndJumpPoint(t *testing.T) {
 	// example: two whole-note rests (192 ticks each), then the jump point,
 	// then a tempo ramp advancing a quarter note (48 ticks) between each
 	// change.
-	tempoMap, jumpTick, hasJump, warnings := parseConductorCommands("R1R1JT120R4T115R4T110R4T80")
+	tempoMap, _, jumpTick, hasJump, warnings := parseConductorCommands("R1R1JT120R4T115R4T110R4T80")
 	if len(warnings) != 0 {
 		t.Fatalf("expected no warnings, got %v", warnings)
 	}
@@ -37,7 +37,7 @@ func TestParseConductorCommandsTempoAndJumpPoint(t *testing.T) {
 }
 
 func TestParseConductorCommandsMultipleJumpPointsWarnsAndKeepsFirst(t *testing.T) {
-	_, jumpTick, hasJump, warnings := parseConductorCommands("R4JR4J")
+	_, _, jumpTick, hasJump, warnings := parseConductorCommands("R4JR4J")
 	if !hasJump || jumpTick != 48 {
 		t.Fatalf("expected the first jump point (tick 48) to be kept, got tick=%d hasJump=%v", jumpTick, hasJump)
 	}
@@ -47,12 +47,74 @@ func TestParseConductorCommandsMultipleJumpPointsWarnsAndKeepsFirst(t *testing.T
 }
 
 func TestParseConductorCommandsInvalidTempoWarnsAndIgnores(t *testing.T) {
-	tempoMap, _, _, warnings := parseConductorCommands("T0R4T-1T140")
+	tempoMap, _, _, _, warnings := parseConductorCommands("T0R4T-1T140")
 	if len(warnings) == 0 {
 		t.Fatalf("expected warnings for the invalid tempo values")
 	}
 	if len(tempoMap) != 1 || tempoMap[0].BPM != 140 {
 		t.Fatalf("expected only the valid T140 to produce a breakpoint, got %+v", tempoMap)
+	}
+}
+
+// TestParseConductorCommandsTimeSignature confirms Phase 9's "N/D" time
+// signature command is recorded at the right tick, doesn't advance the
+// cursor (same as 'T'), and that a second one later in the timeline is
+// recorded at its own (advanced) tick.
+func TestParseConductorCommandsTimeSignature(t *testing.T) {
+	_, timeSigMap, jumpTick, hasJump, warnings := parseConductorCommands("4/4R1J3/4")
+	if len(warnings) != 0 {
+		t.Fatalf("expected no warnings, got %v", warnings)
+	}
+	if !hasJump || jumpTick != 192 {
+		t.Fatalf("expected the 'J' after the whole-note rest to land at tick 192, got tick=%d hasJump=%v", jumpTick, hasJump)
+	}
+	if len(timeSigMap) != 2 {
+		t.Fatalf("expected 2 time-signature breakpoints, got %+v", timeSigMap)
+	}
+	if timeSigMap[0].AtTick != 0 || timeSigMap[0].Numerator != 4 || timeSigMap[0].Denominator != 4 {
+		t.Fatalf("expected the first breakpoint to be {0,4,4}, got %+v", timeSigMap[0])
+	}
+	if timeSigMap[1].AtTick != 192 || timeSigMap[1].Numerator != 3 || timeSigMap[1].Denominator != 4 {
+		t.Fatalf("expected the second breakpoint (after one whole-note rest) to be {192,3,4}, got %+v", timeSigMap[1])
+	}
+}
+
+// TestParseConductorCommandsTempoAdjacentToTimeSignatureDisambiguates
+// covers CLAUDE.md's own worked conductor example ("T120 4/4 R4 ..."):
+// sectionize strips all whitespace from a [conductorPart] body before
+// parseConductorCommands ever sees it, so that example actually arrives
+// here as "T1204/4R4...", with no separator left between T's tempo value
+// and the following time signature. Confirms
+// readIntAvoidingSlashCollision resolves this as tempo 100 immediately
+// followed by a 4/4 time signature, not tempo 1004 with a dangling "/4".
+func TestParseConductorCommandsTempoAdjacentToTimeSignatureDisambiguates(t *testing.T) {
+	tempoMap, timeSigMap, _, _, warnings := parseConductorCommands("T1004/4")
+	if len(warnings) != 0 {
+		t.Fatalf("expected no warnings, got %v", warnings)
+	}
+	if len(tempoMap) != 1 || tempoMap[0].AtTick != 0 || tempoMap[0].BPM != 100 {
+		t.Fatalf("expected a single {0,100} tempo breakpoint, got %+v", tempoMap)
+	}
+	if len(timeSigMap) != 1 || timeSigMap[0].AtTick != 0 || timeSigMap[0].Numerator != 4 || timeSigMap[0].Denominator != 4 {
+		t.Fatalf("expected a single {0,4,4} time-signature breakpoint, got %+v", timeSigMap)
+	}
+}
+
+// TestParseConductorCommandsInvalidTimeSignatureWarnsAndIgnores covers a
+// missing denominator and zero-valued numerator/denominator, all minor
+// errors that should warn and skip rather than abort parsing. Each case
+// is its own parseConductorCommands call so the test string itself never
+// has to rely on (and isn't exercising) the adjacent-digit-run
+// disambiguation covered separately above.
+func TestParseConductorCommandsInvalidTimeSignatureWarnsAndIgnores(t *testing.T) {
+	for _, mml := range []string{"4J", "0/4", "4/0"} {
+		_, timeSigMap, _, _, warnings := parseConductorCommands(mml)
+		if len(warnings) == 0 {
+			t.Fatalf("%q: expected a warning for an invalid/incomplete time signature", mml)
+		}
+		if len(timeSigMap) != 0 {
+			t.Fatalf("%q: expected no valid time-signature breakpoints, got %+v", mml, timeSigMap)
+		}
 	}
 }
 
@@ -156,6 +218,63 @@ C4D4
   R4 J
 [conductorPartEnd]
 `
+
+const conductorTimeSignatureMML = `[GoFMML File]
+[global]
+  tempo: 120
+  sequenceID: ConductorTimeSignature
+  loop: false
+[partSetting]
+part:
+  - partNo: 1
+    voiceID: 0
+[part1]
+C4
+[part1End]
+[conductor]
+[conductorPart]
+  T120 4/4 R4 T115 R4 T110 R4
+  T80
+[conductorPartEnd]
+`
+
+// TestParseMMLConductorTimeSignaturePopulatesSequenceField is an
+// end-to-end version of
+// TestParseConductorCommandsTempoAdjacentToTimeSignatureDisambiguates,
+// going through the full ParseMML/sectionize pipeline (which is what
+// actually strips the conductor body's whitespace) against CLAUDE.md's
+// own worked conductor example, now extended with a "4/4" time signature
+// right after its opening tempo command.
+func TestParseMMLConductorTimeSignaturePopulatesSequenceField(t *testing.T) {
+	seq, warnings, err := ParseMML([]byte(conductorTimeSignatureMML))
+	if err != nil {
+		t.Fatalf("ParseMML failed: %v (warnings: %v)", err, warnings)
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("expected no warnings, got %v", warnings)
+	}
+	if len(seq.TimeSignatureMap) != 1 {
+		t.Fatalf("expected a single time-signature breakpoint, got %+v", seq.TimeSignatureMap)
+	}
+	if got := seq.TimeSignatureMap[0]; got.AtTick != 0 || got.Numerator != 4 || got.Denominator != 4 {
+		t.Fatalf("expected {0,4,4}, got %+v", got)
+	}
+	// The tempo ramp itself (120/115/110/80) must still resolve correctly -
+	// the time signature command must not have disturbed the existing
+	// tempo-map parsing it now sits next to.
+	if seq.Tempo != 120 {
+		t.Fatalf("expected the conductor's tick-0 tempo (120) to override [global]'s own, got %v", seq.Tempo)
+	}
+	wantBPM := []float64{120, 115, 110, 80}
+	if len(seq.TempoMap) != len(wantBPM) {
+		t.Fatalf("expected %d tempo breakpoints, got %+v", len(wantBPM), seq.TempoMap)
+	}
+	for i, tp := range seq.TempoMap {
+		if tp.BPM != wantBPM[i] {
+			t.Fatalf("breakpoint %d: expected BPM %v, got %+v", i, wantBPM[i], tp)
+		}
+	}
+}
 
 // TestParseMMLConductorJumpPointSetsSequenceFields confirms a [conductor]
 // 'J' command populates memory.SequenceData's JumpPointTick/HasJumpPoint.

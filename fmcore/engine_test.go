@@ -34,13 +34,13 @@ func testVoice() Voice {
 // can drive render() directly without opening a real audio device.
 func newTestEngine(sampleRate int) *Engine {
 	return &Engine{
-		sampleRate:         sampleRate,
-		voices:             make(map[VoiceID]Voice),
-		parts:              make(map[PartID]*part),
-		pcm:                pcmcore.NewEngine(sampleRate),
-		masterVolume:       1,
-		masterVolumeTarget: 1,
-		reverb:             reverb.New(sampleRate),
+		sampleRate:   sampleRate,
+		voices:       make(map[VoiceID]Voice),
+		parts:        make(map[PartID]*part),
+		pcm:          pcmcore.NewEngine(sampleRate),
+		masterRamp:   newVolumeRamp(1),
+		sequenceRamp: newVolumeRamp(1),
+		reverb:       reverb.New(sampleRate),
 	}
 }
 
@@ -277,7 +277,7 @@ func TestSetMasterVolumeSmoothRampsOverTime(t *testing.T) {
 		t.Fatalf("render failed: %v", err)
 	}
 	e.mu.Lock()
-	midVol := e.masterVolume
+	midVol := e.masterRamp.current
 	e.mu.Unlock()
 	if midVol < 0.4 || midVol > 0.6 {
 		t.Fatalf("expected roughly 0.5 halfway through a 0->1 ramp, got %v", midVol)
@@ -288,7 +288,7 @@ func TestSetMasterVolumeSmoothRampsOverTime(t *testing.T) {
 		t.Fatalf("render failed: %v", err)
 	}
 	e.mu.Lock()
-	endVol := e.masterVolume
+	endVol := e.masterRamp.current
 	e.mu.Unlock()
 	if endVol != 1 {
 		t.Fatalf("expected the ramp to have reached its target 1.0, got %v", endVol)
@@ -302,11 +302,124 @@ func TestSetMasterVolumeSmoothZeroDurationIsInstant(t *testing.T) {
 	e.SetMasterVolumeSmooth(0.25, 0)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.masterVolume != 0.25 {
-		t.Fatalf("expected an instant jump to 0.25, got %v", e.masterVolume)
+	if e.masterRamp.current != 0.25 {
+		t.Fatalf("expected an instant jump to 0.25, got %v", e.masterRamp.current)
 	}
-	if e.volumeRampActive {
+	if e.masterRamp.active {
 		t.Fatalf("expected no ramp to be left active")
+	}
+}
+
+// TestSetSequenceVolumeScalesOutput mirrors TestSetMasterVolumeScalesOutput
+// for Phase 9's separate sequence-volume channel.
+func TestSetSequenceVolumeScalesOutput(t *testing.T) {
+	e := newTestEngine(44100)
+	e.RegisterVoice(1, testVoice())
+	_ = e.SetPart(0, 1, 1.0, 0.0)
+	if _, err := e.NoteOnRow(0, 69, 0, 100); err != nil {
+		t.Fatalf("NoteOn failed: %v", err)
+	}
+
+	e.SetSequenceVolume(0)
+	buf := make([]byte, bytesPerFrame*4096)
+	if _, err := e.render(buf); err != nil {
+		t.Fatalf("render failed: %v", err)
+	}
+	for f := 0; f < len(buf)/bytesPerFrame; f++ {
+		l, r := decodeFrame(buf, f)
+		if l != 0 || r != 0 {
+			t.Fatalf("expected silence with sequenceVolume=0, got frame %d: %f, %f", f, l, r)
+		}
+	}
+}
+
+// TestMasterAndSequenceVolumeMultiplyTogether confirms Phase 9's two
+// independent volume channels combine multiplicatively rather than one
+// overriding the other.
+func TestMasterAndSequenceVolumeMultiplyTogether(t *testing.T) {
+	e := newTestEngine(44100)
+	e.RegisterVoice(1, testVoice())
+	_ = e.SetPart(0, 1, 1.0, 0.0)
+	if _, err := e.NoteOnRow(0, 69, 0, 100); err != nil {
+		t.Fatalf("NoteOn failed: %v", err)
+	}
+
+	e.SetMasterVolume(0)
+	e.SetSequenceVolume(1)
+	buf := make([]byte, bytesPerFrame*256)
+	if _, err := e.render(buf); err != nil {
+		t.Fatalf("render failed: %v", err)
+	}
+	for f := 0; f < len(buf)/bytesPerFrame; f++ {
+		l, r := decodeFrame(buf, f)
+		if l != 0 || r != 0 {
+			t.Fatalf("expected silence with masterVolume=0 even though sequenceVolume=1, got frame %d: %f, %f", f, l, r)
+		}
+	}
+}
+
+// TestSetSequenceVolumeSmoothRampsOverTime mirrors
+// TestSetMasterVolumeSmoothRampsOverTime for the sequence-volume channel.
+func TestSetSequenceVolumeSmoothRampsOverTime(t *testing.T) {
+	e := newTestEngine(44100)
+	e.SetSequenceVolume(0)
+	e.SetSequenceVolumeSmooth(1, 0.1) // 100ms ramp, 0 -> 1
+
+	if got := e.SequenceVolumeTarget(); got != 1 {
+		t.Fatalf("expected SequenceVolumeTarget to report 1 immediately, got %v", got)
+	}
+
+	buf := make([]byte, bytesPerFrame*2205) // 50ms: halfway through the ramp
+	if _, err := e.render(buf); err != nil {
+		t.Fatalf("render failed: %v", err)
+	}
+	e.mu.Lock()
+	midVol := e.sequenceRamp.current
+	e.mu.Unlock()
+	if midVol < 0.4 || midVol > 0.6 {
+		t.Fatalf("expected roughly 0.5 halfway through a 0->1 ramp, got %v", midVol)
+	}
+
+	buf2 := make([]byte, bytesPerFrame*4410) // another 100ms: past the ramp's end
+	if _, err := e.render(buf2); err != nil {
+		t.Fatalf("render failed: %v", err)
+	}
+	e.mu.Lock()
+	endVol := e.sequenceRamp.current
+	e.mu.Unlock()
+	if endVol != 1 {
+		t.Fatalf("expected the ramp to have reached its target 1.0, got %v", endVol)
+	}
+}
+
+// TestSetSequenceVolumeSmoothZeroDurationIsInstant mirrors
+// TestSetMasterVolumeSmoothZeroDurationIsInstant for the sequence-volume
+// channel.
+func TestSetSequenceVolumeSmoothZeroDurationIsInstant(t *testing.T) {
+	e := newTestEngine(44100)
+	e.SetSequenceVolumeSmooth(0.25, 0)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.sequenceRamp.current != 0.25 {
+		t.Fatalf("expected an instant jump to 0.25, got %v", e.sequenceRamp.current)
+	}
+	if e.sequenceRamp.active {
+		t.Fatalf("expected no ramp to be left active")
+	}
+}
+
+// TestDefaultMasterVolumeIsHundredOfOneTwentySeven confirms CLAUDE.md's
+// Phase 9 default: a freshly-built Engine's own master volume starts at
+// 100/127, not full scale - go-fmml/player's newPlayback must never reset
+// this (only SetSequenceVolume), so it should still read back as the
+// default even immediately after registering a voice/part.
+func TestDefaultMasterVolumeIsHundredOfOneTwentySeven(t *testing.T) {
+	e := NewEngineWithoutOutput(44100)
+	if got, want := e.MasterVolumeTarget(), defaultMasterVolume; got != want {
+		t.Fatalf("expected default master volume %v, got %v", want, got)
+	}
+	if got := e.SequenceVolumeTarget(); got != 1 {
+		t.Fatalf("expected default sequence volume 1 (full), got %v", got)
 	}
 }
 

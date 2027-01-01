@@ -345,7 +345,7 @@ func ConvertToMML(res *midiparse.SMFResult) (string, []string, error) {
 		return "", warnings, fmt.Errorf("no track in the SMF file contained any note data")
 	}
 
-	return renderMML(res, fmParts, pcmParts), warnings, nil
+	return renderMML(res, fmParts, pcmParts, factor), warnings, nil
 }
 
 // sanitizeSequenceID strips any '"' characters from a source SMF song name
@@ -357,9 +357,10 @@ func sanitizeSequenceID(s string) string {
 }
 
 // renderMML assembles a complete .mml file's text (header, [global],
+// [conductor] (if the source SMF had any time-signature meta events),
 // [partSetting]/[pcmPartSetting], and every part's command block) per
 // CLAUDE.md's MML file spec.
-func renderMML(res *midiparse.SMFResult, fmParts, pcmParts []outPart) string {
+func renderMML(res *midiparse.SMFResult, fmParts, pcmParts []outPart, factor float64) string {
 	var sb strings.Builder
 	sb.WriteString("[GoFMML File]\n\n")
 
@@ -372,6 +373,8 @@ func renderMML(res *midiparse.SMFResult, fmParts, pcmParts []outPart) string {
 	sb.WriteString("  reverbType: normal\n")
 	sb.WriteString("  reverbTime: 2.0\n")
 	sb.WriteString("  reverbLevel: 100\n\n")
+
+	renderConductorBlock(&sb, res.TimeSignatures, factor)
 
 	if len(fmParts) > 0 {
 		sb.WriteString("[partSetting]\n")
@@ -429,4 +432,36 @@ func renderMML(res *midiparse.SMFResult, fmParts, pcmParts []outPart) string {
 	}
 
 	return sb.String()
+}
+
+// renderConductorBlock writes a [conductor]/[conductorPart]/
+// [conductorPartEnd] block containing Phase 9's "N/D" time-signature
+// commands, one per entry in timeSignatures (already sorted by AtTick by
+// midiparse.ParseSMF), with an 'R'-rest gap (via mmlgen.EmitRest, the same
+// tick-to-MML-length decomposition every note/rest body already uses)
+// filling the ticks between consecutive entries. A no-op if the source SMF
+// had no time-signature meta events at all - go-fmml's own playback never
+// reads this block either way (see common.TimeSignaturePoint's doc
+// comment), so omitting it changes nothing but the output's metadata
+// content. Never writes a 'T' or 'J' token: this converter's only source
+// of tempo is already a single scalar (see SMFResult.TempoBPM's doc
+// comment) written to [global] instead, and MIDI has no concept of a loop
+// jump point to contribute.
+func renderConductorBlock(sb *strings.Builder, timeSignatures []midiparse.TimeSignature, factor float64) {
+	if len(timeSignatures) == 0 {
+		return
+	}
+	var body strings.Builder
+	lastTick := 0
+	for _, ts := range timeSignatures {
+		tick := scaleTicks(ts.AtTick, factor)
+		if gap := tick - lastTick; gap > 0 {
+			mmlgen.EmitRest(&body, gap)
+		}
+		fmt.Fprintf(&body, " %d/%d", ts.Numerator, ts.Denominator)
+		lastTick = tick
+	}
+	sb.WriteString("[conductor]\n[conductorPart]\n")
+	fmt.Fprintf(sb, "  %s\n", mmlgen.WrapMML(strings.TrimSpace(body.String()), 100))
+	sb.WriteString("[conductorPartEnd]\n\n")
 }

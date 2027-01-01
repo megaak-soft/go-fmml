@@ -60,13 +60,86 @@ func TestSetMasterVolumeGlidesSmoothlyWhilePlaying(t *testing.T) {
 	}
 }
 
-func TestSetMasterVolumePercentUsesOriginalLoadedVolume(t *testing.T) {
+// TestSetMasterVolumePercentUsesValueBeforeFirstPercentCall confirms
+// Phase 9's snapshot-based percent mechanism: the first
+// SetMasterVolumePercent call after an absolute SetMasterVolume snapshots
+// that value as the "100%" base, and every subsequent percent call - even
+// one that's already been applied on top of a percent-adjusted value -
+// keeps computing against that same original snapshot rather than
+// compounding.
+func TestSetMasterVolumePercentUsesValueBeforeFirstPercentCall(t *testing.T) {
 	_ = Stop()
 
-	seq := testSequence(false)
-	seq.MasterVolume = 0.8
-	memory.StoreSequence(seq)
+	fe := newFakeEngine(t)
+	SetMasterVolume(fe, 80) // base: 80/127
+
+	SetMasterVolumePercent(fe, 50)
+	fe.mu.Lock()
+	got := fe.masterVolume
+	fe.mu.Unlock()
+	if want := 0.5 * (80.0 / 127); math.Abs(got-want) > 1e-9 {
+		t.Fatalf("expected 50%% of 80/127 = %v, got %v", want, got)
+	}
+
+	// A second percent call must still be measured against the original
+	// 80/127 snapshot, not against the now-halved value above.
+	SetMasterVolumePercent(fe, 25)
+	fe.mu.Lock()
+	got = fe.masterVolume
+	fe.mu.Unlock()
+	if want := 0.25 * (80.0 / 127); math.Abs(got-want) > 1e-9 {
+		t.Fatalf("expected 25%% of the original 80/127 (not of the already-halved value) = %v, got %v", want, got)
+	}
+}
+
+// TestRestoreMasterVolumePercentRevertsToPrePercentValue confirms
+// RestoreMasterVolumePercent glides back to whatever the master volume
+// was before the percent session began, and that it's a no-op if
+// SetMasterVolumePercent was never called.
+func TestRestoreMasterVolumePercentRevertsToPrePercentValue(t *testing.T) {
+	_ = Stop()
+
+	fe := newFakeEngine(t)
+	SetMasterVolume(fe, 0) // clean slate: clears any percent session left over from another test
+
+	// No-op: no percent session has started since the SetMasterVolume above.
+	fe.mu.Lock()
+	before := len(fe.masterVolumeSmooth)
+	fe.mu.Unlock()
+	RestoreMasterVolumePercent(fe)
+	fe.mu.Lock()
+	if len(fe.masterVolumeSmooth) != before {
+		t.Fatalf("expected RestoreMasterVolumePercent to be a no-op with no prior SetMasterVolumePercent call")
+	}
+	fe.mu.Unlock()
+
+	SetMasterVolume(fe, 100) // base: 100/127
+	SetMasterVolumePercent(fe, 50)
+	RestoreMasterVolumePercent(fe)
+
+	fe.mu.Lock()
+	if want := 100.0 / 127; math.Abs(fe.masterVolume-want) > 1e-9 {
+		t.Fatalf("expected Restore to revert to the pre-percent value %v, got %v", want, fe.masterVolume)
+	}
+	afterRestore := len(fe.masterVolumeSmooth)
+	fe.mu.Unlock()
+
+	// The session is over: a second Restore call is now a no-op again.
+	RestoreMasterVolumePercent(fe)
+	fe.mu.Lock()
+	defer fe.mu.Unlock()
+	if len(fe.masterVolumeSmooth) != afterRestore {
+		t.Fatalf("expected a second RestoreMasterVolumePercent call to be a no-op")
+	}
+}
+
+// TestSetSequenceVolumePercentUsesValueBeforeFirstPercentCall mirrors
+// TestSetMasterVolumePercentUsesValueBeforeFirstPercentCall for Phase 9's
+// separate sequence-volume channel.
+func TestSetSequenceVolumePercentUsesValueBeforeFirstPercentCall(t *testing.T) {
+	memory.StoreSequence(testSequence(false))
 	defer memory.ClearSequences()
+	_ = Stop()
 
 	fe := newFakeEngine(t)
 	if err := Play(fe, "test-seq", nil); err != nil {
@@ -74,18 +147,55 @@ func TestSetMasterVolumePercentUsesOriginalLoadedVolume(t *testing.T) {
 	}
 	defer Stop()
 
-	SetMasterVolumePercent(fe, 50)
+	SetSequenceVolume(fe, 80) // base: 80/127
+	SetSequenceVolumePercent(fe, 50)
+
+	fe.mu.Lock()
+	got := fe.sequenceVolume
+	fe.mu.Unlock()
+	if want := 0.5 * (80.0 / 127); math.Abs(got-want) > 1e-9 {
+		t.Fatalf("expected 50%% of 80/127 = %v, got %v", want, got)
+	}
+
+	RestoreSequenceVolumePercent(fe)
+	fe.mu.Lock()
+	defer fe.mu.Unlock()
+	if want := 80.0 / 127; math.Abs(fe.sequenceVolume-want) > 1e-9 {
+		t.Fatalf("expected Restore to revert to the pre-percent value %v, got %v", want, fe.sequenceVolume)
+	}
+}
+
+// TestNewPlaybackNeverTouchesEngineMasterVolume confirms Phase 9's
+// decoupling: Play (via newPlayback) only ever sets the sequence-volume
+// channel for the sequence's own [global] volume - it must never call
+// SetMasterVolume, which is meant to persist across however many
+// sequences get Played.
+func TestNewPlaybackNeverTouchesEngineMasterVolume(t *testing.T) {
+	seq := testSequence(false)
+	seq.SequenceVolume = 0.42
+	memory.StoreSequence(seq)
+	defer memory.ClearSequences()
+
+	fe := newFakeEngine(t)
+	SetMasterVolume(fe, 111) // set a known engine master volume before Play
+	if err := Play(fe, "test-seq", nil); err != nil {
+		t.Fatalf("Play failed: %v", err)
+	}
+	defer Stop()
 
 	fe.mu.Lock()
 	defer fe.mu.Unlock()
-	if want := 0.4; math.Abs(fe.masterVolume-want) > 1e-9 {
-		t.Fatalf("expected 50%% of the original 0.8 volume = 0.4, got %v", fe.masterVolume)
+	if want := 111.0 / 127; math.Abs(fe.masterVolume-want) > 1e-9 {
+		t.Fatalf("expected Play to leave the engine master volume untouched at %v, got %v", want, fe.masterVolume)
+	}
+	if fe.sequenceVolume != 0.42 {
+		t.Fatalf("expected Play to set the sequence-volume channel to the sequence's own SequenceVolume 0.42, got %v", fe.sequenceVolume)
 	}
 }
 
 func TestFadeInPlayStartsSilentThenRampsToTarget(t *testing.T) {
 	seq := testSequence(false)
-	seq.MasterVolume = 1.0
+	seq.SequenceVolume = 1.0
 	memory.StoreSequence(seq)
 	defer memory.ClearSequences()
 
@@ -97,10 +207,10 @@ func TestFadeInPlayStartsSilentThenRampsToTarget(t *testing.T) {
 
 	fe.mu.Lock()
 	defer fe.mu.Unlock()
-	if len(fe.masterVolumeSmooth) == 0 {
+	if len(fe.sequenceVolumeSmooth) == 0 {
 		t.Fatalf("expected a smooth ramp up to be scheduled")
 	}
-	first := fe.masterVolumeSmooth[0]
+	first := fe.sequenceVolumeSmooth[0]
 	if first.target != 1.0 || first.rampSeconds != 0.5 {
 		t.Fatalf("expected a ramp to target 1.0 over 0.5s, got %+v", first)
 	}
@@ -122,8 +232,8 @@ func TestFadeOutPlaySkipsAutoFadeWhenLooping(t *testing.T) {
 
 	fe.mu.Lock()
 	defer fe.mu.Unlock()
-	if len(fe.masterVolumeSmooth) != 0 {
-		t.Fatalf("expected no auto-fade-out to be scheduled for a looping sequence, got %+v", fe.masterVolumeSmooth)
+	if len(fe.sequenceVolumeSmooth) != 0 {
+		t.Fatalf("expected no auto-fade-out to be scheduled for a looping sequence, got %+v", fe.sequenceVolumeSmooth)
 	}
 }
 

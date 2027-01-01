@@ -28,10 +28,12 @@ const mmlHeader = "[GoFMML File]"
 
 var sectionHeaderRe = regexp.MustCompile(`^\[([A-Za-z0-9]+)\]$`)
 
-// globalSection is CLAUDE.md's [global] YAML shape. Volume is 0-127 (the
-// engine's overall master volume, see fmcore.Engine.SetMasterVolume),
+// globalSection is CLAUDE.md's [global] YAML shape. Volume is 0-127 (this
+// sequence's own relative volume - Phase 9's semantics, see
+// fmcore.Engine.SetSequenceVolume - multiplied together with the engine's
+// separate, persistent SetMasterVolume rather than overriding it),
 // normalized into the [0,1] scale before being stored into
-// memory.SequenceData.MasterVolume (see normalizeVolume127). Volume is a
+// memory.SequenceData.SequenceVolume (see normalizeVolume127). Volume is a
 // pointer so an omitted field (nil, defaults to full volume) can be told
 // apart from an explicit "volume: 0" (silence) - both would otherwise
 // unmarshal to the same float64 zero value.
@@ -215,7 +217,7 @@ func ParseMML(data []byte) (*memory.SequenceData, []string, error) {
 	// jump-restart point. A tempo command at tick 0 overrides [global]'s
 	// own tempo entirely ("先頭にテンポが記載している場合は[global]のテン
 	// ポを無視"); anything else is a mid-song tempo change layered on top.
-	conductorTempoMap, jumpTick, hasJump, conductorWarnings := parseConductorCommands(conductorMML)
+	conductorTempoMap, conductorTimeSigMap, jumpTick, hasJump, conductorWarnings := parseConductorCommands(conductorMML)
 	warnings = append(warnings, conductorWarnings...)
 	if len(conductorTempoMap) > 0 && conductorTempoMap[0].AtTick == 0 {
 		global.Tempo = conductorTempoMap[0].BPM
@@ -275,7 +277,7 @@ func ParseMML(data []byte) (*memory.SequenceData, []string, error) {
 		SequenceID:        global.SequenceID,
 		Tempo:             global.Tempo,
 		Loop:              global.Loop,
-		MasterVolume:      normalizeVolume127(masterVolume),
+		SequenceVolume:    normalizeVolume127(masterVolume),
 		Parts:             make(map[fmcore.PartID]*memory.PartSequence),
 		PCMParts:          make(map[pcmcore.PartID]*memory.PCMPartSequence),
 		ReverbEnabled:     reverbEnabled,
@@ -286,6 +288,7 @@ func ParseMML(data []byte) (*memory.SequenceData, []string, error) {
 		TempoMap:          conductorTempoMap,
 		JumpPointTick:     jumpTick,
 		HasJumpPoint:      hasJump,
+		TimeSignatureMap:  conductorTimeSigMap,
 	}
 
 	partTranspose := make(map[fmcore.PartID]int, len(partSettings.Part))

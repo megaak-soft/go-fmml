@@ -166,6 +166,20 @@ type TempoPoint struct {
 	BPM    float64
 }
 
+// TimeSignaturePoint is one breakpoint in a sequence's time-signature map
+// (Phase 9's [conductor] "N/D" command, e.g. "4/4", "3/4"): Numerator/D
+// takes effect starting at AtTick and holds until the next breakpoint.
+// Purely informational - go-fmml's own playback never reads this; it
+// exists so an external tool parsing/displaying a sequence's
+// memory.SequenceData (e.g. a piano-roll editor) can show time-signature
+// changes, and so go-fmml/tools/smf2gofmml can round-trip a Standard MIDI
+// File's own time-signature meta events into the generated MML.
+type TimeSignaturePoint struct {
+	AtTick      int
+	Numerator   int
+	Denominator int
+}
+
 // samplesPerTick is TicksToSamples's inner per-tick conversion factor,
 // shared by every tempo-map-aware conversion below so a single-breakpoint
 // map reproduces TicksToSamples/SamplesToTicks exactly.
