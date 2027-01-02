@@ -392,18 +392,35 @@ func Play(engine Engine, sequenceID string, onComplete func()) error {
 		return fmt.Errorf("player: sequence %q is not loaded", sequenceID)
 	}
 
+	stopCurrent()
+
 	p := newPlayback(engine, seq)
 	p.onComplete = onComplete
 
 	mu.Lock()
-	if current != nil {
-		current.stopPlayback()
-	}
 	current = p
 	mu.Unlock()
 
 	p.startWithOffset(seq.StartOffsetTicks)
 	return nil
+}
+
+// stopCurrent stops whatever playback is current (a no-op if none is), so
+// a fresh newPlayback's own instant sequence-volume set - see newPlayback's
+// call to engine.SetSequenceVolume - is always the last word on that
+// channel. Calling this after building the new playback instead (the
+// original, buggy order) let the old playback's own stopPlayback fade the
+// sequence volume to 0 strictly after the new one had already set its own
+// target, leaving the engine silenced with nothing left to undo it -
+// see Play/SkipPlay/FadeOutPlay, the three entry points that never
+// re-assert the volume afterward the way FadeInPlay/FadeInOutPlay do.
+func stopCurrent() {
+	mu.Lock()
+	old := current
+	mu.Unlock()
+	if old != nil {
+		old.stopPlayback()
+	}
 }
 
 // SkipPlay is Play, but begins playback seekSeconds seconds into the
@@ -426,17 +443,50 @@ func SkipPlay(engine Engine, sequenceID string, seekSeconds float64, onComplete 
 		return fmt.Errorf("player: sequence %q is not loaded", sequenceID)
 	}
 
+	stopCurrent()
+
 	p := newPlayback(engine, seq)
 	p.onComplete = onComplete
 
 	mu.Lock()
-	if current != nil {
-		current.stopPlayback()
-	}
 	current = p
 	mu.Unlock()
 
 	p.start(p.seekTick(seekSeconds))
+	return nil
+}
+
+// SkipPlayAtMeasure is SkipPlay, but seeks by a 1-indexed measure number
+// instead of a number of seconds (CLAUDE.md's Phase 9 external-sequencer-
+// tool support: an external piano-roll editor typically thinks in terms
+// of "start playback from measure N" rather than wall-clock seconds).
+// Measure 1 is the very beginning; measure 2 starts common.TicksPerMeasure
+// ticks in, and so on - always a fixed 192-tick (4/4-equivalent) measure
+// regardless of any [conductor] time-signature command, since that's
+// purely cosmetic metadata and never changes go-fmml's own sequencing
+// grid (see common.TicksPerMeasure's doc comment).
+//
+// measure <= 1, or a measure at or beyond the sequence's own length (one
+// loop iteration's worth, for a looping sequence), is treated as invalid
+// the same way SkipPlay treats an out-of-range seekSeconds: playback
+// starts from the beginning instead of erroring. Same mid-note rewind
+// behavior as SkipPlay too.
+func SkipPlayAtMeasure(engine Engine, sequenceID string, measure int, onComplete func()) error {
+	seq, ok := memory.GetSequence(sequenceID)
+	if !ok {
+		return fmt.Errorf("player: sequence %q is not loaded", sequenceID)
+	}
+
+	stopCurrent()
+
+	p := newPlayback(engine, seq)
+	p.onComplete = onComplete
+
+	mu.Lock()
+	current = p
+	mu.Unlock()
+
+	p.start(p.measureTick(measure))
 	return nil
 }
 
@@ -449,14 +499,13 @@ func FadeInPlay(engine Engine, sequenceID string, fadeSeconds float64, onComplet
 		return fmt.Errorf("player: sequence %q is not loaded", sequenceID)
 	}
 
+	stopCurrent()
+
 	p := newPlayback(engine, seq)
 	p.onComplete = onComplete
 	engine.SetSequenceVolume(0) // override newPlayback's own instant full-volume set
 
 	mu.Lock()
-	if current != nil {
-		current.stopPlayback()
-	}
 	current = p
 	mu.Unlock()
 
@@ -477,13 +526,12 @@ func FadeOutPlay(engine Engine, sequenceID string, fadeSeconds float64, onComple
 		return fmt.Errorf("player: sequence %q is not loaded", sequenceID)
 	}
 
+	stopCurrent()
+
 	p := newPlayback(engine, seq)
 	p.onComplete = onComplete
 
 	mu.Lock()
-	if current != nil {
-		current.stopPlayback()
-	}
 	current = p
 	mu.Unlock()
 
@@ -502,14 +550,13 @@ func FadeInOutPlay(engine Engine, sequenceID string, fadeSeconds float64, onComp
 		return fmt.Errorf("player: sequence %q is not loaded", sequenceID)
 	}
 
+	stopCurrent()
+
 	p := newPlayback(engine, seq)
 	p.onComplete = onComplete
 	engine.SetSequenceVolume(0)
 
 	mu.Lock()
-	if current != nil {
-		current.stopPlayback()
-	}
 	current = p
 	mu.Unlock()
 
@@ -930,6 +977,94 @@ func (p *playback) seekTick(seekSeconds float64) int {
 		return 0
 	}
 	return tick
+}
+
+// measureTick converts SkipPlayAtMeasure's 1-indexed measure argument into
+// a starting tick for start(), independent of tempo (unlike seekTick).
+// Honors the sequence's own [conductor] time-signature map
+// (p.seq.TimeSignatureMap) if it has one - see measureToTick's doc
+// comment - falling back to a flat common.TicksPerMeasure (4/4) grid
+// throughout when it doesn't (the overwhelmingly common case). measure
+// <= 1, or at/beyond the sequence's own length (one loop iteration's
+// worth), both mean "start from the beginning" (tick 0) - mirrors
+// seekTick's identical out-of-range handling.
+func (p *playback) measureTick(measure int) int {
+	if measure <= 1 || p.loopTicks <= 0 {
+		return 0
+	}
+	tick := measureToTick(measure, p.seq.TimeSignatureMap, p.loopTicks)
+	if tick <= 0 || tick >= p.loopTicks {
+		return 0
+	}
+	return tick
+}
+
+// measureRegime is one stretch of the timeline sharing a single time
+// signature, for measureToTick's measure-counting walk: ticksPerMeasure
+// measure-numbers apart, starting at startTick.
+type measureRegime struct {
+	startTick       int
+	ticksPerMeasure int
+}
+
+// ticksPerMeasureForTimeSignature converts one [conductor] "N/D" time
+// signature into its own measure length in ticks: N beats, each beat
+// worth 4/D quarter notes. An invalid D (<=0) or N (<=0) - already warned
+// about and discarded by go-fmml/analyze's conductor parser on any
+// legitimately-parsed map, so this is just a defensive fallback - yields
+// the same flat common.TicksPerMeasure a sequence with no time signature
+// at all uses.
+func ticksPerMeasureForTimeSignature(ts common.TimeSignaturePoint) int {
+	if ts.Numerator <= 0 || ts.Denominator <= 0 {
+		return common.TicksPerMeasure
+	}
+	return ts.Numerator * common.TicksPerQuarterNote * 4 / ts.Denominator
+}
+
+// measureRegimes splits a (already tick-ascending, per how go-fmml/analyze's
+// conductor parser builds it) time-signature map into measureRegimes: one
+// per breakpoint, plus a synthetic leading common.TicksPerMeasure (4/4)
+// regime from tick 0 if the map is empty or its first entry isn't already
+// at tick 0 - mirrors how go-fmml/player's own newPlayback fills in a
+// synthetic tick-0 tempo breakpoint for the same reason.
+func measureRegimes(timeSigMap []common.TimeSignaturePoint) []measureRegime {
+	regimes := make([]measureRegime, 0, len(timeSigMap)+1)
+	if len(timeSigMap) == 0 || timeSigMap[0].AtTick != 0 {
+		regimes = append(regimes, measureRegime{startTick: 0, ticksPerMeasure: common.TicksPerMeasure})
+	}
+	for _, ts := range timeSigMap {
+		regimes = append(regimes, measureRegime{startTick: ts.AtTick, ticksPerMeasure: ticksPerMeasureForTimeSignature(ts)})
+	}
+	return regimes
+}
+
+// measureToTick walks timeSigMap's measureRegimes in order, counting
+// whole measures through each one (tick 0 is always the start of measure
+// 1) until it reaches the 1-indexed target measure, returning the tick
+// its first beat starts on. endTick bounds the walk (a playback's own
+// p.loopTicks), so a measure beyond it - or beyond every regime's own
+// whole-measure count, if a time signature change doesn't land exactly on
+// a measure boundary - resolves to endTick itself, which measureTick's
+// own out-of-range check (tick >= p.loopTicks) then turns into "start
+// from the beginning," the same as any other out-of-range measure.
+func measureToTick(measure int, timeSigMap []common.TimeSignaturePoint, endTick int) int {
+	regimes := measureRegimes(timeSigMap)
+	measuresSoFar := 1 // tick 0 (the first regime's startTick) is always measure 1's own start
+	for i, regime := range regimes {
+		segEnd := endTick
+		if i+1 < len(regimes) {
+			segEnd = regimes[i+1].startTick
+		}
+		if segEnd <= regime.startTick {
+			continue // a time signature change with nothing after it before the next one (or the end)
+		}
+		measuresInSeg := (segEnd - regime.startTick) / regime.ticksPerMeasure
+		if measure <= measuresSoFar+measuresInSeg {
+			return regime.startTick + (measure-measuresSoFar)*regime.ticksPerMeasure
+		}
+		measuresSoFar += measuresInSeg
+	}
+	return endTick
 }
 
 // samplesToPausedTick converts elapsedSamples (time elapsed since

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/megaak-soft/go-fmml/common"
 	"github.com/megaak-soft/go-fmml/fmcore"
 	"github.com/megaak-soft/go-fmml/memory"
 	"github.com/megaak-soft/go-fmml/pcmcore"
@@ -989,6 +990,209 @@ func TestSkipPlayStopsWhateverWasAlreadyPlaying(t *testing.T) {
 	}
 }
 
+// --- SkipPlayAtMeasure (CLAUDE.md's Phase 9 external-sequencer-tool support) ---
+
+// measureTestSequence is a 2-measure sequence (C4 filling measure 1, D4
+// filling measure 2) for SkipPlayAtMeasure tests - testSequence itself is
+// under one measure long, so it can't exercise measure-based seeking.
+func measureTestSequence(loop bool) *memory.SequenceData {
+	return &memory.SequenceData{
+		SequenceID: "measure-test-seq",
+		Tempo:      600, // 100ms/quarter note -> 400ms/measure
+		Loop:       loop,
+		Parts: map[fmcore.PartID]*memory.PartSequence{
+			1: {
+				PartID:  1,
+				VoiceID: 1,
+				Volume:  1,
+				Pan:     0,
+				Events: []memory.SeqEvent{
+					{AtTick: 0, Kind: memory.EventNote, Notes: []memory.NoteSpec{{NoteName: "C4", NoteType: "NOTE1", Sustain: 100, Velocity: 100}}},
+					{AtTick: common.TicksPerMeasure, Kind: memory.EventNote, Notes: []memory.NoteSpec{{NoteName: "D4", NoteType: "NOTE1", Sustain: 100, Velocity: 100}}},
+				},
+				LengthTicks: common.TicksPerMeasure * 2,
+			},
+		},
+	}
+}
+
+func TestSkipPlayAtMeasureOneBehavesLikePlay(t *testing.T) {
+	memory.StoreSequence(measureTestSequence(false))
+	defer memory.ClearSequences()
+
+	fe := newFakeEngine(t)
+	if err := SkipPlayAtMeasure(fe, "measure-test-seq", 1, nil); err != nil {
+		t.Fatalf("SkipPlayAtMeasure failed: %v", err)
+	}
+	defer Stop()
+
+	time.Sleep(900 * time.Millisecond)
+	notes, _ := fe.snapshot()
+	if len(notes) != 2 || notes[0].noteName != "C4" || notes[1].noteName != "D4" {
+		t.Fatalf("expected measure 1 to play C4 then D4 from the start, got %+v", notes)
+	}
+}
+
+func TestSkipPlayAtMeasureSkipsPastEarlierMeasures(t *testing.T) {
+	memory.StoreSequence(measureTestSequence(false))
+	defer memory.ClearSequences()
+
+	fe := newFakeEngine(t)
+	if err := SkipPlayAtMeasure(fe, "measure-test-seq", 2, nil); err != nil {
+		t.Fatalf("SkipPlayAtMeasure failed: %v", err)
+	}
+	defer Stop()
+
+	time.Sleep(900 * time.Millisecond)
+	notes, _ := fe.snapshot()
+	if len(notes) != 1 || notes[0].noteName != "D4" {
+		t.Fatalf("expected measure 2 to skip straight to D4 without ever playing C4, got %+v", notes)
+	}
+}
+
+func TestSkipPlayAtMeasureBeyondSequenceLengthStartsFromBeginning(t *testing.T) {
+	memory.StoreSequence(measureTestSequence(false))
+	defer memory.ClearSequences()
+
+	fe := newFakeEngine(t)
+	if err := SkipPlayAtMeasure(fe, "measure-test-seq", 100, nil); err != nil { // way past the 2-measure song
+		t.Fatalf("SkipPlayAtMeasure failed: %v", err)
+	}
+	defer Stop()
+
+	time.Sleep(900 * time.Millisecond)
+	notes, _ := fe.snapshot()
+	if len(notes) != 2 || notes[0].noteName != "C4" || notes[1].noteName != "D4" {
+		t.Fatalf("expected an out-of-range measure to be invalid and start from the beginning, got %+v", notes)
+	}
+}
+
+func TestSkipPlayAtMeasureZeroOrNegativeStartsFromBeginning(t *testing.T) {
+	for _, measure := range []int{0, -1} {
+		memory.StoreSequence(measureTestSequence(false))
+
+		fe := newFakeEngine(t)
+		if err := SkipPlayAtMeasure(fe, "measure-test-seq", measure, nil); err != nil {
+			t.Fatalf("SkipPlayAtMeasure(%d) failed: %v", measure, err)
+		}
+
+		time.Sleep(900 * time.Millisecond)
+		notes, _ := fe.snapshot()
+		if len(notes) != 2 || notes[0].noteName != "C4" || notes[1].noteName != "D4" {
+			t.Fatalf("measure=%d: expected behavior like the beginning, got %+v", measure, notes)
+		}
+		Stop()
+		memory.ClearSequences()
+	}
+}
+
+func TestSkipPlayAtMeasureMissingSequenceErrors(t *testing.T) {
+	if err := SkipPlayAtMeasure(newFakeEngine(t), "no-such-seq", 1, nil); err == nil {
+		t.Fatalf("expected an error for a missing sequence")
+	}
+}
+
+// waltzMeasureTestSequence is a pure 3/4 song throughout (one note per
+// measure, each a dotted-half note - 144 ticks, exactly one 3/4 measure)
+// for SkipPlayAtMeasure's time-signature-aware tests: measureTestSequence
+// has no [conductor] time signature at all, so it can't exercise anything
+// but the flat common.TicksPerMeasure fallback.
+func waltzMeasureTestSequence(loop bool) *memory.SequenceData {
+	return &memory.SequenceData{
+		SequenceID: "waltz-measure-test-seq",
+		Tempo:      600,
+		Loop:       loop,
+		Parts: map[fmcore.PartID]*memory.PartSequence{
+			1: {
+				PartID:  1,
+				VoiceID: 1,
+				Volume:  1,
+				Pan:     0,
+				Events: []memory.SeqEvent{
+					{AtTick: 0, Kind: memory.EventNote, Notes: []memory.NoteSpec{{NoteName: "C4", NoteType: "NOTE2_DOT", Sustain: 100, Velocity: 100}}},
+					{AtTick: 144, Kind: memory.EventNote, Notes: []memory.NoteSpec{{NoteName: "D4", NoteType: "NOTE2_DOT", Sustain: 100, Velocity: 100}}},
+					{AtTick: 288, Kind: memory.EventNote, Notes: []memory.NoteSpec{{NoteName: "E4", NoteType: "NOTE2_DOT", Sustain: 100, Velocity: 100}}},
+				},
+				LengthTicks: 432, // 3 measures * 144 ticks/measure (3/4)
+			},
+		},
+		TimeSignatureMap: []common.TimeSignaturePoint{{AtTick: 0, Numerator: 3, Denominator: 4}},
+	}
+}
+
+func TestSkipPlayAtMeasureHonorsWaltzTimeThroughout(t *testing.T) {
+	memory.StoreSequence(waltzMeasureTestSequence(false))
+	defer memory.ClearSequences()
+
+	fe := newFakeEngine(t)
+	if err := SkipPlayAtMeasure(fe, "waltz-measure-test-seq", 3, nil); err != nil {
+		t.Fatalf("SkipPlayAtMeasure failed: %v", err)
+	}
+	defer Stop()
+
+	time.Sleep(900 * time.Millisecond)
+	notes, _ := fe.snapshot()
+	if len(notes) != 1 || notes[0].noteName != "E4" {
+		t.Fatalf("expected measure 3 of a 3/4 song to skip straight to E4 (the fixed-192-tick grid would have missed it entirely), got %+v", notes)
+	}
+}
+
+// mixedTimeSignatureMeasureTestSequence starts in 4/4 for 2 measures (192
+// ticks each), then switches to 3/4 for 2 more (144 ticks each) - one
+// note per measure - to exercise measureToTick's segment-walking across a
+// [conductor] time signature change.
+func mixedTimeSignatureMeasureTestSequence(loop bool) *memory.SequenceData {
+	return &memory.SequenceData{
+		SequenceID: "mixed-measure-test-seq",
+		Tempo:      600,
+		Loop:       loop,
+		Parts: map[fmcore.PartID]*memory.PartSequence{
+			1: {
+				PartID:  1,
+				VoiceID: 1,
+				Volume:  1,
+				Pan:     0,
+				Events: []memory.SeqEvent{
+					{AtTick: 0, Kind: memory.EventNote, Notes: []memory.NoteSpec{{NoteName: "C4", NoteType: "NOTE1", Sustain: 100, Velocity: 100}}},       // measure 1 (4/4)
+					{AtTick: 192, Kind: memory.EventNote, Notes: []memory.NoteSpec{{NoteName: "D4", NoteType: "NOTE1", Sustain: 100, Velocity: 100}}},     // measure 2 (4/4)
+					{AtTick: 384, Kind: memory.EventNote, Notes: []memory.NoteSpec{{NoteName: "E4", NoteType: "NOTE2_DOT", Sustain: 100, Velocity: 100}}}, // measure 3 (3/4)
+					{AtTick: 528, Kind: memory.EventNote, Notes: []memory.NoteSpec{{NoteName: "F4", NoteType: "NOTE2_DOT", Sustain: 100, Velocity: 100}}}, // measure 4 (3/4)
+				},
+				LengthTicks: 672, // 2*192 + 2*144
+			},
+		},
+		TimeSignatureMap: []common.TimeSignaturePoint{{AtTick: 384, Numerator: 3, Denominator: 4}},
+	}
+}
+
+func TestSkipPlayAtMeasureAcrossATimeSignatureChange(t *testing.T) {
+	tests := []struct {
+		measure  int
+		wantNote string
+	}{
+		{1, "C4"}, // still 4/4
+		{2, "D4"}, // still 4/4
+		{3, "E4"}, // right at the 4/4 -> 3/4 switch
+		{4, "F4"}, // second 3/4 measure
+	}
+	for _, tc := range tests {
+		memory.StoreSequence(mixedTimeSignatureMeasureTestSequence(false))
+
+		fe := newFakeEngine(t)
+		if err := SkipPlayAtMeasure(fe, "mixed-measure-test-seq", tc.measure, nil); err != nil {
+			t.Fatalf("measure=%d: SkipPlayAtMeasure failed: %v", tc.measure, err)
+		}
+
+		time.Sleep(900 * time.Millisecond)
+		notes, _ := fe.snapshot()
+		if len(notes) == 0 || notes[0].noteName != tc.wantNote {
+			t.Fatalf("measure=%d: expected playback to start at %s, got %+v", tc.measure, tc.wantNote, notes)
+		}
+		Stop()
+		memory.ClearSequences()
+	}
+}
+
 // --- [global] startOffset (CLAUDE.md's Phase 5 addendum) ---
 
 func TestPlayStartOffsetSkipsEarlierNotesAndAppliesPriorStateChanges(t *testing.T) {
@@ -1273,6 +1477,35 @@ func TestPlaySetsEngineSequenceVolume(t *testing.T) {
 	defer fe.mu.Unlock()
 	if fe.sequenceVolume != 0.5 {
 		t.Fatalf("expected engine.SetSequenceVolume(0.5) to be called, got %f", fe.sequenceVolume)
+	}
+}
+
+// TestPlayAgainWhileAlreadyPlayingDoesNotLeaveVolumeSilenced guards against
+// a regression where calling Play a second time (e.g. to reload edited MML
+// data, or to switch songs) leaves the sequence-volume channel stuck
+// fading to 0: newPlayback's own instant SetSequenceVolume(seq volume) for
+// the NEW playback was being overwritten by the OLD playback's
+// stopPlayback()-triggered SetSequenceVolumeSmooth(0, ...) fade, which
+// runs strictly after it and nothing subsequently undoes.
+func TestPlayAgainWhileAlreadyPlayingDoesNotLeaveVolumeSilenced(t *testing.T) {
+	seq := testSequence(false)
+	seq.SequenceVolume = 0.8
+	memory.StoreSequence(seq)
+	defer memory.ClearSequences()
+
+	fe := newFakeEngine(t)
+	if err := Play(fe, "test-seq", nil); err != nil {
+		t.Fatalf("first Play failed: %v", err)
+	}
+	if err := Play(fe, "test-seq", nil); err != nil {
+		t.Fatalf("second Play failed: %v", err)
+	}
+	defer Stop()
+
+	fe.mu.Lock()
+	defer fe.mu.Unlock()
+	if fe.sequenceVolume != 0.8 {
+		t.Fatalf("expected the second Play to leave sequence volume at 0.8, got %f (the old playback's stop-fade must not override the new playback's own volume)", fe.sequenceVolume)
 	}
 }
 

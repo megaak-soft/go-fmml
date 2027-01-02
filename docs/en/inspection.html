@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>External Tooling API - go-fmml</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1d2129; --border:#2a2f3a;
+    --text:#e7e9ee; --muted:#9aa3b2; --accent:#7aa2ff; --accent2:#ffb454;
+    --code-bg:#11141b; --table-head:#1d2129;
+    font-family: -apple-system, "Segoe UI", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--text);}
+  body{line-height:1.8; font-size:15.5px;}
+  .layout{display:flex; max-width:1180px; margin:0 auto;}
+  nav.side{width:220px; flex:0 0 220px; padding:28px 16px; position:sticky; top:0; align-self:flex-start; height:100vh; overflow-y:auto; border-right:1px solid var(--border);}
+  nav.side h1{font-size:17px; margin:0 0 4px;}
+  nav.side .sub{font-size:11.5px; color:var(--muted); margin-bottom:20px;}
+  nav.side a{display:block; color:var(--muted); text-decoration:none; padding:7px 10px; border-radius:6px; font-size:13.5px;}
+  nav.side a:hover{background:var(--panel2); color:var(--text);}
+  nav.side a.current{background:var(--panel2); color:var(--accent); font-weight:600;}
+  main{flex:1; padding:36px 44px 80px; min-width:0;}
+  h1{font-size:28px; margin:0 0 6px;}
+  h2{font-size:20px; margin:44px 0 12px; padding-bottom:8px; border-bottom:1px solid var(--border);}
+  h3{font-size:16px; margin:26px 0 10px; color:var(--accent);}
+  p{color:var(--text);}
+  .lead{color:var(--muted); font-size:16px;}
+  code{background:var(--code-bg); border:1px solid var(--border); border-radius:4px; padding:1px 6px; font-size:0.92em; font-family: Consolas, "SF Mono", Menlo, monospace;}
+  pre{background:var(--code-bg); border:1px solid var(--border); border-radius:8px; padding:16px 18px; overflow-x:auto; font-size:13px; line-height:1.6;}
+  pre code{background:none; border:none; padding:0;}
+  table{border-collapse:collapse; width:100%; margin:14px 0 22px; font-size:13.3px;}
+  th,td{border:1px solid var(--border); padding:8px 12px; text-align:left; vertical-align:top;}
+  th{background:var(--table-head); color:var(--accent); font-weight:600;}
+  .note{background:var(--panel2); border-left:3px solid var(--accent2); padding:10px 16px; border-radius:0 6px 6px 0; margin:14px 0; font-size:13.8px; color:var(--muted);}
+  .warn{background:var(--panel2); border-left:3px solid #ff6b6b; padding:10px 16px; border-radius:0 6px 6px 0; margin:14px 0; font-size:13.8px; color:var(--muted);}
+  .toc{background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:16px 20px; margin:18px 0;}
+  .toc a{display:inline-block; margin:3px 10px 3px 0; font-size:13px;}
+  .tag{display:inline-block; font-size:11px; padding:1px 8px; border-radius:20px; background:var(--panel2); border:1px solid var(--border); color:var(--muted); margin-left:6px;}
+  a{color:var(--accent);}
+  footer{max-width:1180px; margin:0 auto; padding:0 44px 60px 264px;}
+  footer hr{border:none; border-top:1px solid var(--border); margin:40px 0 18px;}
+  footer p{color:var(--muted); font-size:12.5px;}
+  .langswitch{position:fixed; top:16px; right:24px; z-index:50; display:flex; gap:2px; background:var(--panel); border:1px solid var(--border); border-radius:20px; padding:4px; font-size:12px; box-shadow:0 2px 10px rgba(0,0,0,0.3);}
+  .langswitch a, .langswitch span{padding:4px 12px; border-radius:16px; text-decoration:none; color:var(--muted); font-weight:500;}
+  .langswitch a:hover{background:var(--panel2); color:var(--text);}
+  .langswitch span.current{background:var(--accent); color:#0f1115; font-weight:700;}
+  @media (max-width:860px){
+    .layout{flex-direction:column;}
+    nav.side{position:relative; width:auto; height:auto; border-right:none; border-bottom:1px solid var(--border);}
+    main{padding:24px;} footer{padding:0 24px 40px;}
+  }
+</style>
+</head>
+<body>
+<div class="langswitch"><a href="../inspection.html">日本語</a><span class="current">English</span></div>
+<div class="layout">
+<nav class="side">
+  <h1><img src="../img/go-fmml_icon.jpg" alt="go-fmml" style="height:28px;width:28px;object-fit:cover;border-radius:6px;vertical-align:middle;margin-right:8px;">go-fmml</h1>
+  <div class="sub">FM/PCM Sound Engine Docs</div>
+  <a href="index.html">Overview &amp; Getting Started</a>
+  <a href="api.html">Public API Reference</a>
+  <a href="fmvoice.html">FM Voice Parameters</a>
+  <a href="pcmvoice.html">PCM Voice Parameters</a>
+  <a href="mmlformat.html">MML File Structure</a>
+  <a href="mmlcommands.html">MML Command Reference</a>
+  <a href="smftool.html">SMF Conversion Tool</a>
+  <a class="current" href="inspection.html">External Tooling API</a>
+  <a href="license.html">License</a>
+</nav>
+<main>
+
+<h1>External Tooling API <span class="tag">Phase 9</span></h1>
+<p class="lead">How to use the API that lets an external tool read back live part/note playback
+state and read/live-edit FM/PCM voice parameters, with usage examples for the data it returns.</p>
+
+<div class="toc">
+<a href="#overview">Overview</a>
+<a href="#enable">Enabling it</a>
+<a href="#telemetry">Reading playback state (telemetry)</a>
+<a href="#voice">Reading and live-editing voice parameters</a>
+<a href="#mml">Creating, editing, and applying MML performance data</a>
+<a href="#reverb">Reading reverb state</a>
+<a href="#caveats">Caveats</a>
+</div>
+
+<h2 id="overview">Overview</h2>
+<p>
+go-fmml is designed to be used by directly importing it as a Go library. This API follows the same
+philosophy: no network layer, no JSON conversion in between - it's simply a matter of <b>reading and
+writing plain Go structs straight from a running <code>*fmcore.Engine</code></b>.
+</p>
+<p>
+Typical uses this is meant to support:
+</p>
+<ul>
+  <li>A debug overlay (e.g. built with Ebitengine) showing which part is currently sounding which
+  pitch, piano-roll style.</li>
+  <li>A mixer-console-style GUI visualizing each part's current volume, pan, and what's sounding.</li>
+  <li>A lightweight FM voice editor: tweak operator parameters (total level, detune, envelope rates,
+  ...) with sliders and hear the result immediately on the next note, iterating on a sound while
+  auditioning it.</li>
+</ul>
+<p>
+All of this is just ordinary methods on <code>fmcore.Engine</code>, so any Go program that imports
+go-fmml as a library - the same way <code>cmd/mmldemo</code> does, whether your editor GUI lives in
+the same process as the game or a separate one (in which case each side calls this API from its own
+Go code) - can use it with zero additional dependencies.
+</p>
+
+<h2 id="enable">Enabling it</h2>
+<p>
+This whole group of methods (<code>PartSnapshots</code> / <code>PCMPartSnapshots</code> /
+<code>GetVoice</code> / <code>GetPCMVoice</code>) is <b>disabled by default</b>, so a normal game
+embedding pays nothing for it at all - until you turn it on, they always return an empty result
+(<code>ok=false</code>).
+</p>
+<pre><code>engine, err := fmcore.NewEngine(44100)
+// ...
+engine.SetInspectionEnabled(true) // until called, PartSnapshots etc. report ok=false</code></pre>
+<p>
+Ordinary playback-control methods you already use - <code>RegisterVoice</code> /
+<code>RegisterPCMVoice</code> / <code>SetPart</code> and so on - are unaffected by this toggle
+(always available). It only gates the read-only methods that peek into the engine's current state
+from the outside.
+</p>
+
+<h2 id="telemetry">Reading playback state (telemetry)</h2>
+<p>
+<code>PartSnapshots</code> (FM parts) and <code>PCMPartSnapshots</code> (PCM parts) return each
+part's current state at the moment they're called - voice ID, volume, pan, reverb send, and every
+currently-sounding note - as plain Go struct slices.
+</p>
+<pre><code>snapshots, ok := engine.PartSnapshots()
+if !ok {
+    // SetInspectionEnabled(true) was never called
+    return
+}
+for _, part := range snapshots {
+    fmt.Printf("part %d: voice=%d vol=%.2f pan=%.2f notes=%d\n",
+        part.PartID, part.VoiceID, part.Volume, part.Pan, len(part.Notes))
+    for _, n := range part.Notes {
+        fmt.Printf("  note %d vel=%d released=%v\n", n.NoteNumber, n.Velocity, n.Released)
+    }
+}</code></pre>
+<p>
+<code>PartSnapshot</code>/<code>NoteSnapshot</code>'s fields:
+</p>
+<table>
+<tr><th>Type</th><th>Field</th><th>Meaning</th></tr>
+<tr><td rowspan="5"><code>PartSnapshot</code></td><td><code>PartID</code></td><td>The part number
+(<code>fmcore.PartID</code> for FM, <code>pcmcore.PartID</code> for PCM).</td></tr>
+<tr><td><code>VoiceID</code></td><td>The voice currently assigned to this part.</td></tr>
+<tr><td><code>Volume</code> / <code>Pan</code></td><td>The part's current volume/pan (normalized:
+FM uses [0,1]/[-1,1]).</td></tr>
+<tr><td><code>ReverbSend</code></td><td>Reverb send level.</td></tr>
+<tr><td><code>Notes</code></td><td>Currently-sounding notes (<code>[]NoteSnapshot</code>).</td></tr>
+<tr><td rowspan="3"><code>NoteSnapshot</code></td><td><code>NoteNumber</code></td><td>MIDI note
+number.</td></tr>
+<tr><td><code>Velocity</code></td><td>The velocity it was triggered with (FM only - a PCM note bakes
+velocity into a fixed gain at trigger time instead of keeping it around).</td></tr>
+<tr><td><code>Released</code></td><td>Whether it's already in its envelope release/decay stage.</td></tr>
+</table>
+
+<h3>Example: piano-roll-style visualization</h3>
+<p>
+Call <code>PartSnapshots</code>/<code>PCMPartSnapshots</code> each frame (or at whatever interval
+fits the caveats below) and plot the returned <code>Notes</code> with part number on one axis and
+elapsed time on the other, and you have a simple piano-roll display. Drawing a note with
+<code>Released == true</code> in a lighter shade is an easy way to show its release stage visually.
+</p>
+<h3>Example: mixer-console-style visualization</h3>
+<p>
+Feed <code>Volume</code>/<code>Pan</code>/<code>ReverbSend</code> straight into a GUI's fader/pan-
+knob/send-knob positions and you get an at-a-glance mixer view of every part's current mix state (to
+actually change a value, use <code>SetPart</code>/<code>SetPCMPart</code> as described in the
+<a href="#voice">next section</a>).
+</p>
+
+<h2 id="voice">Reading and live-editing voice parameters</h2>
+<p>
+<code>GetVoice</code> / <code>GetPCMVoice</code> read back a voice previously registered via
+<code>RegisterVoice</code> / <code>RegisterPCMVoice</code> (<code>fmcore.Voice</code> /
+<code>pcmcore.Voice</code> - operators, envelope, algorithm, etc.) exactly as stored.
+</p>
+<pre><code>voice, ok := engine.GetVoice(1)
+if !ok {
+    return // either disabled, or voiceID 1 isn't registered
+}
+fmt.Printf("algorithm=%d feedback=%d\n", voice.Algorithm, voice.Feedback)
+for i, op := range voice.Operators {
+    fmt.Printf("  op%d: multiple=%.1f totalLevel=%d\n", i, op.Multiple, op.TotalLevel)
+}</code></pre>
+<p>
+To edit a voice, just mutate the <code>Voice</code> value you read back and pass it straight to the
+ordinary <code>RegisterVoice</code> call - there's no separate "edit" method.
+</p>
+<pre><code>voice, _ := engine.GetVoice(1)
+voice.Operators[0].TotalLevel = newTotalLevel // e.g. overwritten from a GUI slider's value
+engine.RegisterVoice(1, voice)</code></pre>
+
+<div class="note">
+<b>On timing:</b> a change made via <code>RegisterVoice</code> only takes effect starting with
+<b>the next note</b> triggered on that voice ID. It never reaches back into a note already sounding
+(e.g. one currently sustaining) - each note copies the voice's operator parameters at the moment it
+starts and keeps synthesizing from that copy from then on. Building a live editor around this means
+the natural workflow is "change a parameter, then re-trigger the same note to hear it."
+</div>
+
+<h3>Example: a lightweight FM voice editor</h3>
+<p>
+Wire each GUI slider (total level, multiple, detune, each envelope rate, ...) to an
+<code>onChange</code> handler that does the "read back → mutate → <code>RegisterVoice</code>" dance
+above, and the voice updates live as you drag a slider. To actually hear the result, send a
+<code>NoteOn</code>/<code>NoteOnRow</code> to the same part separately (or on every change) as an
+audition note. PCM voices round-trip the same way through <code>GetPCMVoice</code>/
+<code>RegisterPCMVoice</code>.
+</p>
+
+<h2 id="mml">Creating, editing, and applying MML performance data</h2>
+<p>
+For a full-blown external sequencer tool - mouse-editing notes in a piano roll, creating new tracks -
+reading and writing the performance data (MML) itself works a bit differently from the voice-
+parameter read/write above. <b>There is no mechanism to seamlessly swap in new data while it's
+playing.</b> The intended workflow is:
+</p>
+<ol>
+  <li>Build the MML text yourself on the tool side from whatever was edited in the piano roll (the
+  tool only needs to produce MML text in the end - parsing it is go-fmml's job).</li>
+  <li>Overwrite it under the same <code>sequenceID</code> via <code>fileio.SetMMLTextData</code>
+  (or <code>fileio.LoadMMLFile</code> if going through a file).</li>
+  <li>Call <code>player.Play</code> (or <code>SkipPlayAtMeasure</code> below) again.</li>
+</ol>
+<pre><code>// 1. Re-register the edited MML text under the same sequenceID
+if err := fileio.SetMMLTextData(editedMML); err != nil {
+    // ...
+}
+// 2. Restart playback - the new data takes effect from this call on
+if err := player.Play(engine, sequenceID, onComplete); err != nil {
+    // ...
+}</code></pre>
+<div class="note">
+Registering the data (the in-memory swap <code>memory.StoreSequence</code> does internally) completes
+instantly, but <b>has no effect on anything already playing</b> - a running playback keeps its own
+copy of the timeline it built when <code>Play</code> was called. The new data only takes effect
+starting from the next <code>Play</code>/<code>SkipPlay</code>/<code>SkipPlayAtMeasure</code> call.
+If your workflow stops playback before applying an edit, this is all you need.
+</div>
+
+<h3>Seeking to a specific measure</h3>
+<p>
+For a sequencer's "play from this measure" action, use
+<code>player.SkipPlayAtMeasure(engine Engine, sequenceID string, measure int, onComplete func())
+error</code> (Phase 9). It plays the same role as <code>SkipPlay</code>'s seconds-based seeking, but
+takes a 1-indexed measure number directly instead.
+</p>
+<pre><code>// Start playback from measure 5, as selected in the piano roll
+player.SkipPlayAtMeasure(engine, sequenceID, 5, onComplete)</code></pre>
+<p>
+If the sequence has a <code>[conductor]</code> time signature (<code>N/D</code> command), measure
+boundaries are computed for whatever signature is actually in effect at each point (e.g. a 3/4
+stretch uses 144-tick measures) - including correctly across a time signature change partway
+through the song. Any stretch with no time signature set at all falls back to a fixed 192 ticks
+(4/4-equivalent) by default.
+</p>
+
+<h2 id="reverb">Reading reverb state</h2>
+<p>
+<code>ReverbInfo</code> is a plain getter that reads back whatever the most recent
+<code>SetReverb</code> call passed in (enabled/disabled, kind, reverb time, level). Since it's just a
+cheap scalar read, it's always available regardless of the <code>SetInspectionEnabled</code> toggle.
+</p>
+<pre><code>enabled, kind, timeSeconds, level := engine.ReverbInfo()</code></pre>
+
+<h2 id="caveats">Caveats</h2>
+<div class="warn">
+<b>Polling frequency is your own responsibility.</b> <code>PartSnapshots</code>/
+<code>PCMPartSnapshots</code> do no internal capture-throttling or caching of their own - every call
+builds a fresh snapshot on the spot. Calling them at audio-rate frequency while many notes are
+sounding will cost CPU proportional to that. For a piano-roll or mixer display, a normal screen
+refresh rate (30-60Hz) is plenty.
+</div>
+<ul>
+  <li>Every method here only does a short amount of work under the Engine's own lock, so it's safe
+  to call from a goroutine other than your game's audio-rendering one, whenever you like.</li>
+  <li>The <code>Voice</code> value <code>GetVoice</code>/<code>GetPCMVoice</code> returns is a copy
+  taken at call time - mutating it has no effect on the engine until you pass it back through
+  <code>RegisterVoice</code>.</li>
+  <li>This API is deliberately just plain Go structs passed by value - if you need JSON
+  serialization or network access, add that conversion/transport layer yourself in your own
+  application code.</li>
+</ul>
+
+</main>
+</div>
+<footer>
+<hr>
+<p>
+© 2026 <a href="https://megaak.com">MEGAAK SOFT</a> —
+This document is licensed under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>.
+</p>
+</footer>
+</body>
+</html>

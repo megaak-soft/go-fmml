@@ -65,6 +65,7 @@
   <a href="mmlformat.html">MMLファイル構成仕様</a>
   <a href="mmlcommands.html">MMLコマンド仕様</a>
   <a href="smftool.html">SMF変換ツール</a>
+  <a href="inspection.html">外部ツール連携API</a>
   <a href="license.html">ライセンス</a>
 </nav>
 <main>
@@ -144,6 +145,14 @@
 <div class="method"><h3>player.SkipPlay(engine Engine, sequenceID string, seekSeconds float64, onComplete func()) error</h3><span class="badge">再生</span>
 <p><code>Play</code>と同様ですが、曲の先頭ではなく<code>seekSeconds</code>秒の位置から再生を開始
 します。ノートの途中に位置する場合はそのノートの先頭まで巻き戻ります。</p></div>
+
+<div class="method"><h3>player.SkipPlayAtMeasure(engine Engine, sequenceID string, measure int, onComplete func()) error</h3><span class="badge">再生 / Phase 9</span>
+<p><code>SkipPlay</code>の小節番号指定版です。秒数の代わりに1始まりの小節番号（<code>1</code>が曲の
+先頭）を指定して途中から再生を開始します。外部シーケンサーツールのピアノロール表示から「この小節から
+再生」という操作を実装する用途を想定しています。<code>[conductor]</code>に拍子記号（<code>N/D</code>
+コマンド）が設定されていれば、その拍子に応じた正しい小節境界で計算されます（例: 3/4拍子の区間は
+1小節144tick）。拍子記号が設定されていない区間は固定192tick（4/4拍子相当）がデフォルトとして
+使われます。範囲外の小節番号は<code>SkipPlay</code>同様、曲の先頭から開始する扱いになります。</p></div>
 
 <div class="method"><h3>player.FadeInPlay(engine Engine, sequenceID string, fadeSeconds float64, onComplete func()) error</h3><span class="badge">再生 / フェード</span>
 <p>音量0から開始し、<code>fadeSeconds</code>秒かけて<code>[global]</code>のvolumeまで滑らかに

@@ -1101,6 +1101,20 @@ To avoid any copyright infringement or license contamination (e.g., GPL contamin
 
     ・上記リアルタイム情報の参照、変更する機能をON、OFFする切り替え窓口APIメソッドを追加(通常のゲーム組み込み時には必要ない機能なので負荷を減らしたい)、デフォルトはOFF
 
+    ※ 【外部シーケンサーツール連携についての補足】上記の「外部ツールでMMLデータを作成編集」について、
+    想定している実際の使い方は次の通り: 外部ツール側でピアノロール等によりノート編集・新規トラック
+    作成を行いMMLデータを構築し、できあがったMMLテキストを`fileio.SetMMLTextData`(または
+    `LoadMMLFile`)で当サウンドエンジンに上書き転送し、`player.Play`/`SkipPlay`を呼び直すことで
+    反映する、という「読み込み直し」方式を正式な使い方とする。再生中のデータをシームレスにその場で
+    差し替える機能は不要(停止後、次の再生時に反映されれば十分)。
+
+    ・上記の外部シーケンサーツール用途のため、`player.SkipPlayAtMeasure(engine Engine, sequenceID
+    string, measure int, onComplete func()) error`を新規追加する。`SkipPlay`の小節番号指定版で、
+    秒数の代わりに1始まりの小節番号(ピアノロール上の「この小節から再生」操作に対応)を指定する。
+    `[conductor]`に拍子記号(`N/D`コマンド)が設定されている区間はその拍子に応じた小節境界
+    (例: 3/4拍子なら1小節144tick)で計算し、曲中の拍子変化にも対応する。拍子記号が設定されて
+    いない区間はデフォルトとして固定192tick(4/4拍子相当、`common.TicksPerMeasure`)を使う。
+
 
 * **完了条件（Definition of Done）**:
     機能追加や仕様変更点の箇所が問題なく動作すること、HTML等の仕様説明部分が仕様変更点に追従変更記載されていること

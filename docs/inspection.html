@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>外部ツール連携API - go-fmml</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1d2129; --border:#2a2f3a;
+    --text:#e7e9ee; --muted:#9aa3b2; --accent:#7aa2ff; --accent2:#ffb454;
+    --code-bg:#11141b; --table-head:#1d2129;
+    font-family: -apple-system, "Segoe UI", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--text);}
+  body{line-height:1.8; font-size:15.5px;}
+  .layout{display:flex; max-width:1180px; margin:0 auto;}
+  nav.side{width:220px; flex:0 0 220px; padding:28px 16px; position:sticky; top:0; align-self:flex-start; height:100vh; overflow-y:auto; border-right:1px solid var(--border);}
+  nav.side h1{font-size:17px; margin:0 0 4px;}
+  nav.side .sub{font-size:11.5px; color:var(--muted); margin-bottom:20px;}
+  nav.side a{display:block; color:var(--muted); text-decoration:none; padding:7px 10px; border-radius:6px; font-size:13.5px;}
+  nav.side a:hover{background:var(--panel2); color:var(--text);}
+  nav.side a.current{background:var(--panel2); color:var(--accent); font-weight:600;}
+  main{flex:1; padding:36px 44px 80px; min-width:0;}
+  h1{font-size:28px; margin:0 0 6px;}
+  h2{font-size:20px; margin:44px 0 12px; padding-bottom:8px; border-bottom:1px solid var(--border);}
+  h3{font-size:16px; margin:26px 0 10px; color:var(--accent);}
+  p{color:var(--text);}
+  .lead{color:var(--muted); font-size:16px;}
+  code{background:var(--code-bg); border:1px solid var(--border); border-radius:4px; padding:1px 6px; font-size:0.92em; font-family: Consolas, "SF Mono", Menlo, monospace;}
+  pre{background:var(--code-bg); border:1px solid var(--border); border-radius:8px; padding:16px 18px; overflow-x:auto; font-size:13px; line-height:1.6;}
+  pre code{background:none; border:none; padding:0;}
+  table{border-collapse:collapse; width:100%; margin:14px 0 22px; font-size:13.3px;}
+  th,td{border:1px solid var(--border); padding:8px 12px; text-align:left; vertical-align:top;}
+  th{background:var(--table-head); color:var(--accent); font-weight:600;}
+  .note{background:var(--panel2); border-left:3px solid var(--accent2); padding:10px 16px; border-radius:0 6px 6px 0; margin:14px 0; font-size:13.8px; color:var(--muted);}
+  .warn{background:var(--panel2); border-left:3px solid #ff6b6b; padding:10px 16px; border-radius:0 6px 6px 0; margin:14px 0; font-size:13.8px; color:var(--muted);}
+  .toc{background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:16px 20px; margin:18px 0;}
+  .toc a{display:inline-block; margin:3px 10px 3px 0; font-size:13px;}
+  .tag{display:inline-block; font-size:11px; padding:1px 8px; border-radius:20px; background:var(--panel2); border:1px solid var(--border); color:var(--muted); margin-left:6px;}
+  a{color:var(--accent);}
+  footer{max-width:1180px; margin:0 auto; padding:0 44px 60px 264px;}
+  footer hr{border:none; border-top:1px solid var(--border); margin:40px 0 18px;}
+  footer p{color:var(--muted); font-size:12.5px;}
+  .langswitch{position:fixed; top:16px; right:24px; z-index:50; display:flex; gap:2px; background:var(--panel); border:1px solid var(--border); border-radius:20px; padding:4px; font-size:12px; box-shadow:0 2px 10px rgba(0,0,0,0.3);}
+  .langswitch a, .langswitch span{padding:4px 12px; border-radius:16px; text-decoration:none; color:var(--muted); font-weight:500;}
+  .langswitch a:hover{background:var(--panel2); color:var(--text);}
+  .langswitch span.current{background:var(--accent); color:#0f1115; font-weight:700;}
+  @media (max-width:860px){
+    .layout{flex-direction:column;}
+    nav.side{position:relative; width:auto; height:auto; border-right:none; border-bottom:1px solid var(--border);}
+    main{padding:24px;} footer{padding:0 24px 40px;}
+  }
+</style>
+</head>
+<body>
+<div class="langswitch"><span class="current">日本語</span><a href="en/inspection.html">English</a></div>
+<div class="layout">
+<nav class="side">
+  <h1><img src="img/go-fmml_icon.jpg" alt="go-fmml" style="height:28px;width:28px;object-fit:cover;border-radius:6px;vertical-align:middle;margin-right:8px;">go-fmml</h1>
+  <div class="sub">FM/PCM音源サウンドエンジン ドキュメント</div>
+  <a href="index.html">概要・はじめに</a>
+  <a href="api.html">公開メソッド仕様</a>
+  <a href="fmvoice.html">FM音色パラメータ仕様</a>
+  <a href="pcmvoice.html">PCM音色パラメータ仕様</a>
+  <a href="mmlformat.html">MMLファイル構成仕様</a>
+  <a href="mmlcommands.html">MMLコマンド仕様</a>
+  <a href="smftool.html">SMF変換ツール</a>
+  <a class="current" href="inspection.html">外部ツール連携API</a>
+  <a href="license.html">ライセンス</a>
+</nav>
+<main>
+
+<h1>外部ツール連携API <span class="tag">Phase 9</span></h1>
+<p class="lead">再生中のパート/ノート状態を読み取ったり、FM/PCM音色パラメータを読み取り・その場で
+書き換えたりするための、外部ツール向けAPIの使い方と活用例です。</p>
+
+<div class="toc">
+<a href="#overview">概要</a>
+<a href="#enable">有効化</a>
+<a href="#telemetry">再生状態の読み取り（テレメトリ）</a>
+<a href="#voice">音色パラメータの読み取り・ライブ編集</a>
+<a href="#mml">MML演奏データの作成・編集・反映</a>
+<a href="#reverb">リバーブ状態の読み取り</a>
+<a href="#caveats">注意事項</a>
+</div>
+
+<h2 id="overview">概要</h2>
+<p>
+go-fmmlは「Goライブラリとして直接importして使う」ことを前提としたサウンドエンジンです。このAPIも
+同様に、ネットワーク通信やJSON等の変換層を挟まず、<b>動作中の<code>*fmcore.Engine</code>から
+Goの構造体としてそのまま状態を読み書きする</b>だけのシンプルな仕組みになっています。
+</p>
+<p>
+想定している使い方は、たとえば次のようなものです。
+</p>
+<ul>
+  <li>Ebitengineなどで自作したデバッグ用オーバーレイに、現在どのパートがどの音階で鳴っているかを
+  ピアノロール風に表示する。</li>
+  <li>各パートの音量・パン・発音状況をミキサー卓のようなGUIで可視化する。</li>
+  <li>FM音源のオペレータパラメータ（トータルレベル、エンベロープ等）をスライダーでその場で調整し、
+  次に鳴る音に即座に反映させて試聴しながら音色を作り込む、簡易エディタを作る。</li>
+</ul>
+<p>
+これらの機能はすべて<code>fmcore.Engine</code>に生えている通常のメソッドなので、<code>cmd/mmldemo</code>
+のようにgo-fmmlをライブラリとしてimportしているGoプログラム（エディタGUIとゲーム本体が同じプロセス
+でも、別プロセスでも構いません。別プロセスの場合は双方がそれぞれ自分のGoコードからこのAPIを呼び出す
+形になります）であれば、追加の依存を一切増やすことなくそのまま利用できます。
+</p>
+
+<h2 id="enable">有効化</h2>
+<p>
+この一連のAPI（<code>PartSnapshots</code> / <code>PCMPartSnapshots</code> / <code>GetVoice</code> /
+<code>GetPCMVoice</code>）は、<b>デフォルトで無効</b>です。通常にゲームへ組み込んで使うだけであれば
+一切コストがかからないよう、明示的に有効化するまでは常に空の結果（<code>ok=false</code>）を返します。
+</p>
+<pre><code>engine, err := fmcore.NewEngine(44100)
+// ...
+engine.SetInspectionEnabled(true) // これを呼ぶまでは PartSnapshots 等は ok=false を返す</code></pre>
+<p>
+<code>RegisterVoice</code> / <code>RegisterPCMVoice</code> / <code>SetPart</code> など、通常の発音
+制御に使う既存メソッドはこのトグルの影響を受けません（常に有効）。このトグルが関係するのは、あくまで
+「今の状態を外部から覗き見る」ための読み取り専用メソッド群だけです。
+</p>
+
+<h2 id="telemetry">再生状態の読み取り（テレメトリ）</h2>
+<p>
+<code>PartSnapshots</code>（FM音源パート用）・<code>PCMPartSnapshots</code>（PCM音源パート用）は、
+呼び出した瞬間の各パートの状態（音色ID・音量・パン・リバーブセンド・発音中の各ノート）を、そのまま
+Goの構造体スライスとして返します。
+</p>
+<pre><code>snapshots, ok := engine.PartSnapshots()
+if !ok {
+    // SetInspectionEnabled(true) を呼んでいない
+    return
+}
+for _, part := range snapshots {
+    fmt.Printf("part %d: voice=%d vol=%.2f pan=%.2f notes=%d\n",
+        part.PartID, part.VoiceID, part.Volume, part.Pan, len(part.Notes))
+    for _, n := range part.Notes {
+        fmt.Printf("  note %d vel=%d released=%v\n", n.NoteNumber, n.Velocity, n.Released)
+    }
+}</code></pre>
+<p>
+<code>PartSnapshot</code>/<code>NoteSnapshot</code>の各フィールドは次の通りです。
+</p>
+<table>
+<tr><th>型</th><th>フィールド</th><th>内容</th></tr>
+<tr><td rowspan="5"><code>PartSnapshot</code></td><td><code>PartID</code></td><td>パート番号（FMは
+<code>fmcore.PartID</code>、PCMは<code>pcmcore.PartID</code>）。</td></tr>
+<tr><td><code>VoiceID</code></td><td>現在このパートに割り当てられている音色ID。</td></tr>
+<tr><td><code>Volume</code> / <code>Pan</code></td><td>現在のパート音量・パン（いずれも正規化済み、
+FM:[0,1]/[-1,1]）。</td></tr>
+<tr><td><code>ReverbSend</code></td><td>リバーブセンドレベル。</td></tr>
+<tr><td><code>Notes</code></td><td>現在発音中のノート一覧（<code>[]NoteSnapshot</code>）。</td></tr>
+<tr><td rowspan="3"><code>NoteSnapshot</code></td><td><code>NoteNumber</code></td><td>MIDIノート番号。</td></tr>
+<tr><td><code>Velocity</code></td><td>発音時のベロシティ（FMのみ。PCMノートはベロシティを発音時点で
+ゲインへ焼き込むため保持していません）。</td></tr>
+<tr><td><code>Released</code></td><td>既にリリース（減衰）区間に入っているかどうか。</td></tr>
+</table>
+
+<h3>活用例: ピアノロール風の可視化</h3>
+<p>
+毎フレーム（あるいは後述の注意点に沿った適度な間隔で）<code>PartSnapshots</code>/
+<code>PCMPartSnapshots</code>を呼び、返ってきた<code>Notes</code>を「パート番号を縦軸、経過時間を
+横軸」としてプロットし続けるだけで、簡易的なピアノロール表示が作れます。<code>Released</code>が
+<code>true</code>のノートを薄い色で描くなど、エンベロープのリリース区間を視覚的に区別することも
+できます。
+</p>
+<h3>活用例: ミキサー卓風の可視化</h3>
+<p>
+<code>Volume</code>/<code>Pan</code>/<code>ReverbSend</code>をそのままGUIのフェーダー・パン
+ノブ・センドノブの位置に反映させれば、各パートの現在のミックス状態を一覧できるミキサー卓のような
+画面を作れます（値を書き換える場合は<a href="#voice">次節</a>の<code>SetPart</code>/
+<code>SetPCMPart</code>を使ってください）。
+</p>
+
+<h2 id="voice">音色パラメータの読み取り・ライブ編集</h2>
+<p>
+<code>GetVoice</code> / <code>GetPCMVoice</code>で、<code>RegisterVoice</code> /
+<code>RegisterPCMVoice</code>済みの音色パラメータ（<code>fmcore.Voice</code> /
+<code>pcmcore.Voice</code>、オペレータ・エンベロープ・アルゴリズム等）をそのまま読み戻せます。
+</p>
+<pre><code>voice, ok := engine.GetVoice(1)
+if !ok {
+    return // 無効化されているか、voiceID 1 が未登録
+}
+fmt.Printf("algorithm=%d feedback=%d\n", voice.Algorithm, voice.Feedback)
+for i, op := range voice.Operators {
+    fmt.Printf("  op%d: multiple=%.1f totalLevel=%d\n", i, op.Multiple, op.TotalLevel)
+}</code></pre>
+<p>
+書き換えは、読み戻した<code>Voice</code>を自分で編集してから、通常の発音制御に使う
+<code>RegisterVoice</code>にそのまま渡し直すだけです（専用の「編集用メソッド」は用意していません）。
+</p>
+<pre><code>voice, _ := engine.GetVoice(1)
+voice.Operators[0].TotalLevel = newTotalLevel // GUIのスライダー値などで上書き
+engine.RegisterVoice(1, voice)</code></pre>
+
+<div class="note">
+<b>反映タイミングについて:</b> <code>RegisterVoice</code>で書き換えた内容は、<b>次にそのvoiceIDで
+発音されたノートから</b>反映されます。今まさに鳴っている音（サスティン中のノート等）のオペレータ
+状態を遡って書き換えることはしません。これは、ノートが発音を開始した時点のパラメータをそのノート
+自身がコピーとして保持し、以後はそのコピーを使って合成を続けるためです。ライブエディタを作る場合は
+「パラメータを変更 → 同じノートを鳴らし直して試聴」という操作感になります。
+</div>
+
+<h3>活用例: 簡易FM音色エディタ</h3>
+<p>
+GUIの各スライダー（トータルレベル、マルチプル、デチューン、エンベロープの各レートなど）の
+<code>onChange</code>ハンドラで、上記の「読み戻し→書き換え→<code>RegisterVoice</code>」を呼び出す
+だけで、値を動かすたびに音色が更新されるライブエディタが作れます。実際に音を確認するには、スライダー
+操作とは別に（あるいは操作のたびに）<code>NoteOn</code>/<code>NoteOnRow</code>で同じパートへ試奏
+ノートを送ってください。PCM音色も同様に<code>GetPCMVoice</code>/<code>RegisterPCMVoice</code>で
+往復できます。
+</p>
+
+<h2 id="mml">MML演奏データの作成・編集・反映</h2>
+<p>
+ピアノロールでノートをマウス編集したり新規トラックを作成したりする本格的な外部シーケンサーツールを
+作る場合、演奏データ（MML）そのものの読み書きは、これまでの音色パラメータの読み書きとは少し性質が
+異なります。<b>「再生中のデータをその場でシームレスに差し替える」仕組みは用意していません</b>。
+想定している使い方は次の通りです。
+</p>
+<ol>
+  <li>外部ツール側で、ピアノロール等での編集内容からMMLテキストを自分で構築する（MMLのパース自体は
+  go-fmml側の仕事なので、ツール側は最終的にMMLテキストさえ組み立てられればよい）。</li>
+  <li>できあがったMMLテキストを<code>fileio.SetMMLTextData</code>（ファイル経由なら
+  <code>fileio.LoadMMLFile</code>）で、同じ<code>sequenceID</code>のまま上書き登録する。</li>
+  <li><code>player.Play</code>（または下記の<code>SkipPlayAtMeasure</code>）を呼び直す。</li>
+</ol>
+<pre><code>// 1. 編集済みMMLテキストを同じ sequenceID で再登録する
+if err := fileio.SetMMLTextData(editedMML); err != nil {
+    // ...
+}
+// 2. 再生し直す（呼んだ瞬間から新しいデータが反映される）
+if err := player.Play(engine, sequenceID, onComplete); err != nil {
+    // ...
+}</code></pre>
+<div class="note">
+登録処理（<code>memory.StoreSequence</code>が内部で行う、メモリ上のシーケンスデータの差し替え）は
+即座に完了しますが、<b>既に再生中の演奏には反映されません</b>。再生中の演奏は、<code>Play</code>を
+呼んだ時点のタイムラインを独自に保持して進行しているためです。反映されるのは、次に
+<code>Play</code>/<code>SkipPlay</code>/<code>SkipPlayAtMeasure</code>を呼んだ瞬間からです。
+編集のたびに演奏を止めて反映する運用であれば、これで実用上十分です。
+</div>
+
+<h3>小節指定での途中再生</h3>
+<p>
+シーケンサーツールの「この小節から再生」操作には、<code>player.SkipPlayAtMeasure(engine Engine,
+sequenceID string, measure int, onComplete func()) error</code>を使います（Phase 9）。
+<code>SkipPlay</code>の秒数指定版と同じ位置付けですが、秒数ではなく1始まりの小節番号を直接渡せます。
+</p>
+<pre><code>// ピアノロール上で選択されている小節（例: 5小節目）から再生する
+player.SkipPlayAtMeasure(engine, sequenceID, 5, onComplete)</code></pre>
+<p>
+<code>[conductor]</code>に拍子記号（<code>N/D</code>コマンド）が設定されていれば、その区間の実際の
+拍子に応じて正しい小節境界で計算されます（例: 3/4拍子の区間なら1小節144tick）。曲の途中で拍子が
+変わる場合も、変化点ごとに区切って計算するため、3/4拍子のみの曲や4/4→3/4と変化する曲でも正しい
+小節位置から再生できます。拍子記号を一切設定していない区間は、デフォルトとして固定192tick（4分の
+4拍子相当）が使われます。
+</p>
+
+<h2 id="reverb">リバーブ状態の読み取り</h2>
+<p>
+<code>ReverbInfo</code>は、直近の<code>SetReverb</code>呼び出しの引数（有効/無効・種類・リバーブ
+タイム・レベル）をそのまま読み戻す単純なgetterです。単なるスカラー値の読み取りでコストがほぼ無いため、
+<code>SetInspectionEnabled</code>のトグルに関係なく常に利用できます。
+</p>
+<pre><code>enabled, kind, timeSeconds, level := engine.ReverbInfo()</code></pre>
+
+<h2 id="caveats">注意事項</h2>
+<div class="warn">
+<b>ポーリング頻度は呼び出し側の責任です。</b> <code>PartSnapshots</code>/<code>PCMPartSnapshots</code>
+は内部でキャプチャ内容の間引き・キャッシュを一切行わず、呼ばれるたびにその場でスナップショットを
+組み立てて返します。そのため、発音数が多い状態で極端に高頻度（オーディオレート等）に呼び出すと、
+その分のCPU負荷が発生します。ピアノロールやミキサー表示のような用途であれば、画面更新頻度
+（30〜60Hz程度）で十分です。
+</div>
+<ul>
+  <li>いずれのメソッドも内部で<code>Engine</code>のロックを取得するだけの短い処理なので、ゲーム本体
+  の音声レンダリングスレッドとは別のgoroutineから随時呼び出して構いません。</li>
+  <li><code>GetVoice</code>/<code>GetPCMVoice</code>で返る<code>Voice</code>値は呼び出し時点のコピー
+  です。書き換えて<code>RegisterVoice</code>に渡し直さない限り、エンジン側の状態には影響しません。</li>
+  <li>このAPIはあくまでGoの構造体を直接やり取りするものであり、JSONシリアライズやネットワーク越しの
+  アクセスが必要な場合は、呼び出し側のアプリケーションで自由に変換・配信処理を追加してください。</li>
+</ul>
+
+</main>
+</div>
+<footer>
+<hr>
+<p>
+© 2026 <a href="https://megaak.com">MEGAAK SOFT</a> —
+本ドキュメントは <a href="https://creativecommons.org/licenses/by/4.0/deed.ja" target="_blank" rel="noopener">CC BY 4.0</a> の下でライセンスされています。
+</p>
+</footer>
+</body>
+</html>

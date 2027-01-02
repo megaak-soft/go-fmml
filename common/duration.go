@@ -80,6 +80,18 @@ func NoteTypeDurationMs(tempo float64, noteType string, sustainPercent int) (int
 // either.
 const TicksPerQuarterNote = 48
 
+// TicksPerMeasure is one 4/4 measure's length in ticks, at
+// TicksPerQuarterNote resolution - the same resolution every tick in this
+// engine is expressed in, regardless of any [conductor] time signature
+// (which never changes that underlying grid; it's purely informational
+// metadata). This constant specifically is the default/fallback measure
+// length go-fmml/player's SkipPlayAtMeasure uses for any stretch of a
+// sequence with no [conductor] time-signature command in effect - a
+// stretch that does have one uses that time signature's own measure
+// length instead (N beats of 4/D quarter notes each), so a 3/4 song's
+// measures land correctly rather than being forced onto this 4/4 grid.
+const TicksPerMeasure = TicksPerQuarterNote * 4
+
 // baseNoteTicks maps a note type to its duration in ticks, at
 // TicksPerQuarterNote resolution. NOTE6/NOTE12/NOTE24 are triplet lengths
 // (see baseNoteBeats's identical entries) - each divides

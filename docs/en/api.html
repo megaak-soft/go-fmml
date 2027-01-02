@@ -65,6 +65,7 @@
   <a href="mmlformat.html">MML File Structure</a>
   <a href="mmlcommands.html">MML Command Reference</a>
   <a href="smftool.html">SMF Conversion Tool</a>
+  <a href="inspection.html">External Tooling API</a>
   <a href="license.html">License</a>
 </nav>
 <main>
@@ -148,6 +149,15 @@ sequence's <code>[global]</code> has <code>startOffset</code> set, playback begi
 <p>Same as <code>Play</code>, but starts playback <code>seekSeconds</code> seconds into the song
 instead of at the beginning. If that position falls in the middle of a note, playback rewinds to
 that note's own start.</p></div>
+
+<div class="method"><h3>player.SkipPlayAtMeasure(engine Engine, sequenceID string, measure int, onComplete func()) error</h3><span class="badge">Playback / Phase 9</span>
+<p><code>SkipPlay</code>'s measure-number counterpart: instead of seconds, pass a 1-indexed measure
+number (<code>1</code> = the very beginning) to start playback from there. Meant for an external
+sequencer tool's piano-roll view to implement "play from this measure." If the sequence has a
+<code>[conductor]</code> time signature (<code>N/D</code> command), measure boundaries are computed
+for whatever signature is in effect at each point (e.g. a 3/4 stretch uses 144-tick measures); any
+stretch with no time signature set falls back to a fixed 192 ticks (4/4-equivalent) by default. An
+out-of-range measure number starts from the beginning, same as <code>SkipPlay</code>.</p></div>
 
 <div class="method"><h3>player.FadeInPlay(engine Engine, sequenceID string, fadeSeconds float64, onComplete func()) error</h3><span class="badge">Playback / Fade</span>
 <p>Starts at volume 0 and glides smoothly up to <code>[global]</code>'s volume over
